@@ -22,6 +22,9 @@ import urllib.request
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from pathlib import Path as _UiPrefsPath
+import ui_prefs
+_UI_PREFS_PATH = _UiPrefsPath(__file__).resolve().parent / 'data/ui_prefs.json'
 
 PORT = 3003
 ROOT = Path(__file__).resolve().parent / "ai-dashboard"
@@ -80,7 +83,14 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "no-cache")
         super().end_headers()
 
+    def do_POST(self):
+        if ui_prefs.handle_post(self, _UI_PREFS_PATH):
+            return
+        self.send_error(404)
+
     def do_GET(self):
+        if ui_prefs.handle_get(self, _UI_PREFS_PATH):
+            return
         url = urllib.parse.urlparse(self.path)
         if url.path == "/api/kalshi":
             with _lock:
