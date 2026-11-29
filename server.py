@@ -29,6 +29,10 @@ _UI_PREFS_PATH = _UiPrefsPath(__file__).resolve().parent / 'data/ui_prefs.json'
 PORT = 3003
 ROOT = Path(__file__).resolve().parent / "ai-dashboard"
 CACHE_SECONDS = 15 * 60
+EMPTY_SECONDS = 2 * 60      # a page without the valuation is retried sooner (Polymarket sometimes serves one)
+KEEP_SECONDS = 2 * 86400    # until then, the last value found stands in for a failed or empty fetch
+SAVED_FILE = Path(__file__).resolve().parent / "data" / "valuations.json"
+_fetch_slots = threading.Semaphore(3)  # the page asks for every company at once; go easy on Polymarket
 SLUG_RE = re.compile(r"^[a-z0-9-]{1,200}$")
 
 _cache: dict[str, tuple[float, dict | None]] = {}
@@ -60,18 +64,33 @@ def fetch_valuation(slug: str) -> dict | None:
     }
 
 
+def _saved() -> dict:
+    try:
+        return json.loads(SAVED_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
 def get_valuation(slug: str) -> dict | None:
     now = time.time()
     with _lock:
         hit = _cache.get(slug)
-    if hit and now - hit[0] < CACHE_SECONDS:
+    if hit and now - hit[0] < (CACHE_SECONDS if hit[1] else EMPTY_SECONDS):
         return hit[1]
     try:
-        value = fetch_valuation(slug)
-    except Exception as e:  # network or parse failure: serve stale data if we have it
-        print(f"valuation fetch failed for {slug}: {e}")
-        return hit[1] if hit else None
+        with _fetch_slots:
+            value = fetch_valuation(slug)
+    except Exception as e:  # network or parse failure: fall back to the last value found
+        print(f"valuation fetch failed for {slug}: {e}", flush=True)
+        value = None
     with _lock:
+        saved = _saved()
+        if value:
+            saved[slug] = {"at": now, "value": value}
+            SAVED_FILE.parent.mkdir(exist_ok=True)
+            SAVED_FILE.write_text(json.dumps(saved))
+        elif slug in saved and now - saved[slug]["at"] < KEEP_SECONDS:
+            value = saved[slug]["value"]
         _cache[slug] = (now, value)
     return value
 
