@@ -83,6 +83,42 @@
   .subtabs button { font: inherit; font-size: 13px; background: none; border: none; border-bottom: 2px solid transparent; color: var(--text-secondary); padding: 4px 10px; cursor: pointer; }
   .subtabs button:hover { color: var(--text-primary); }
   .subtabs button[aria-selected="true"] { color: var(--text-primary); font-weight: 600; border-bottom-color: var(--text-primary); }
+  /* Saved settings: a menu of named sets of tab, source, volume, ranking and search. */
+  .saved { position: relative; }
+  .savedbtn {
+    background: var(--surface-1); color: var(--text-secondary); border: 1px solid var(--border);
+    border-radius: 8px; padding: 5px 10px; font: inherit; font-size: 13px; cursor: pointer;
+    max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .savedbtn:hover, .savedbtn[aria-expanded="true"] { color: var(--text-primary); border-color: var(--text-muted); }
+  .savedbtn.on { color: var(--text-primary); }
+  .saved-menu {
+    position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; width: 360px; max-width: calc(100vw - 32px);
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .16); padding: 8px;
+  }
+  .saved-menu.right { left: auto; right: 0; }
+  .saved-new { display: flex; gap: 6px; padding-bottom: 8px; margin-bottom: 4px; border-bottom: 1px solid var(--border); }
+  .saved-new input, .saved-rename {
+    flex: 1; min-width: 0; background: var(--surface-0); color: var(--text-primary); border: 1px solid var(--border);
+    border-radius: 6px; padding: 5px 8px; font: inherit; font-size: 13px;
+  }
+  .saved-new button {
+    background: var(--text-primary); color: var(--surface-1); border: none; border-radius: 6px;
+    padding: 5px 12px; font: inherit; font-size: 13px; cursor: pointer;
+  }
+  .saved-item { display: flex; align-items: center; gap: 2px; padding: 3px 4px 3px 6px; border-radius: 6px; }
+  .saved-item:hover { background: var(--surface-0); }
+  .saved-item.dragging { opacity: .35; }
+  .saved-item .grip { color: var(--text-muted); cursor: grab; font-size: 12px; padding: 0 4px 0 0; user-select: none; }
+  .saved-apply { flex: 1; min-width: 0; text-align: left; background: none; border: none; color: var(--text-primary); font: inherit; cursor: pointer; padding: 2px 0; }
+  .saved-name { display: block; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .saved-item.on .saved-name { font-weight: 600; }
+  .saved-item.on .saved-name::before { content: "✓ "; color: var(--accent); }
+  .saved-desc { display: block; font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .saved-act { background: none; border: none; color: var(--text-muted); cursor: pointer; font: inherit; font-size: 12px; padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
+  .saved-act:hover { color: var(--text-primary); background: var(--border); }
+  .saved-empty { color: var(--text-muted); font-size: 12px; padding: 6px; }
   .status { color: var(--text-muted); font-size: 12px; margin-left: auto; }
   main { padding: 20px 24px 60px; max-width: 1500px; margin: 0 auto; }
   h2 { font-size: 15px; margin: 28px 0 12px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: .06em; }
@@ -184,6 +220,16 @@
       <option value="100000">$100k+ volume</option>
       <option value="1000000">$1M+ volume</option>
     </select>
+    <div class="saved" id="saved">
+      <button class="savedbtn" id="savedBtn" aria-haspopup="true" aria-expanded="false" title="Save these settings under a name, or switch to a saved set">Saved settings ▾</button>
+      <div class="saved-menu" id="savedMenu" hidden>
+        <form class="saved-new" id="savedForm" autocomplete="off">
+          <input id="savedName" placeholder="Name the current settings" maxlength="40">
+          <button type="submit">Save</button>
+        </form>
+        <div id="savedList"></div>
+      </div>
+    </div>
     <span class="status" id="status">Loading…</span>
     <button class="chip" id="theme" title="Switch theme"></button>
   </div>
@@ -811,6 +857,7 @@ function renderChips() {
     try { localStorage.setItem(RANK_KEY, rank); } catch {}
     render();
   });
+  renderSavedButton();
 }
 
 function row(m) {
@@ -1048,6 +1095,194 @@ document.getElementById("sourceSeg").addEventListener("click", e => {
   render();
 });
 if (rank !== "standard" && !RANKS[rank]) rank = "standard";
+
+// ---------- Saved settings ----------
+// Named sets of tab, source, minimum volume, ranking and search, kept in localStorage (and so
+// synced to the server by /ui-prefs.js). Saving under an existing name replaces that set.
+const SAVED_KEY = "ai-odds-board:saved-settings";
+const SETTING_KEYS = ["section", "source", "minVol", "rank", "q"];
+let savedSets = [];
+try { savedSets = (JSON.parse(localStorage.getItem(SAVED_KEY)) || []).filter(p => p && p.name && p.s); } catch {}
+const storeSavedSets = () => { try { localStorage.setItem(SAVED_KEY, JSON.stringify(savedSets)); } catch {} };
+const currentSettings = () => ({
+  section, source, rank,
+  minVol: document.getElementById("minvol").value,
+  q: document.getElementById("q").value.trim(),
+});
+const sameSettings = (a, b) => SETTING_KEYS.every(k => String(a[k] ?? "") === String(b[k] ?? ""));
+function describeSettings(s) {
+  const tabs = { all: "All", starred: "Starred", [VALS_TAB]: "Private valuations", [TECH_TAB]: "Tech" };
+  for (const x of SECTIONS) tabs[x.id] = x.name;
+  const srcs = { all: "All sources", polymarket: "Polymarket", kalshi: "Kalshi" };
+  const vol = [...document.getElementById("minvol").options].find(o => o.value === s.minVol)?.textContent || "";
+  const rankName = { standard: "Standard", importance: "Importance", confidence: "Confidence", timeline: "Timeline", volume: "Volume" }[s.rank] || "";
+  const parts = [tabs[s.section] || s.section, srcs[s.source], vol, rankName && `by ${rankName}`];
+  if (s.q) parts.push(`“${s.q}”`);
+  return parts.filter(Boolean).join(" · ");
+}
+function applySettings(s) {
+  section = s.section || "all";
+  if (["all", "polymarket", "kalshi"].includes(s.source)) source = s.source;
+  const mv = document.getElementById("minvol");
+  if ([...mv.options].some(o => o.value === s.minVol)) mv.value = s.minVol;
+  if (s.rank === "standard" || RANKS[s.rank]) {
+    rank = s.rank;
+    try { localStorage.setItem(RANK_KEY, rank); } catch {}
+  }
+  document.getElementById("q").value = s.q || "";
+  saveView();
+  render();
+}
+// The button names the saved set the page currently matches, if any.
+function renderSavedButton() {
+  const btn = document.getElementById("savedBtn");
+  const cur = currentSettings();
+  const hit = savedSets.find(p => sameSettings(p.s, cur));
+  btn.textContent = hit ? `${hit.name} ▾` : "Saved settings ▾";
+  btn.classList.toggle("on", !!hit);
+  // Refresh the open menu too, unless a name is being edited in it.
+  if (!document.getElementById("savedMenu").hidden && renamingIdx < 0) renderSavedList();
+  // The button's width follows the name, which can move it; keep the open menu beside it.
+  placeSavedMenu();
+}
+let renamingIdx = -1, savedDrag = -1;
+function renderSavedList() {
+  const list = document.getElementById("savedList");
+  const cur = currentSettings();
+  if (!savedSets.length) {
+    list.innerHTML = `<div class="saved-empty">Nothing saved yet. Name the current tab, source, volume, ranking and search above to keep them.</div>`;
+    return;
+  }
+  list.innerHTML = savedSets.map((p, i) => {
+    const on = sameSettings(p.s, cur);
+    const main = i === renamingIdx
+      ? `<input class="saved-rename" data-i="${i}" value="${esc(p.name)}" maxlength="40">`
+      : `<button class="saved-apply" data-apply="${i}" title="Switch to these settings"><span class="saved-name">${esc(p.name)}</span><span class="saved-desc">${esc(describeSettings(p.s))}</span></button>`;
+    return `<div class="saved-item ${on ? "on" : ""}" data-i="${i}" draggable="${i !== renamingIdx}">
+      <span class="grip" title="Drag to reorder">⋮⋮</span>${main}
+      ${on ? "" : `<button class="saved-act" data-update="${i}" title="Replace this saved set with the current settings">Update</button>`}
+      <button class="saved-act" data-rename="${i}" title="Rename">Rename</button>
+      <button class="saved-act" data-del="${i}" title="Delete">✕</button>
+    </div>`;
+  }).join("");
+  const input = list.querySelector(".saved-rename");
+  if (input) { input.focus(); input.select(); }
+}
+function openSavedMenu(open) {
+  const menu = document.getElementById("savedMenu");
+  const btn = document.getElementById("savedBtn");
+  menu.hidden = !open;
+  btn.setAttribute("aria-expanded", String(open));
+  if (!open) { renamingIdx = -1; return; }
+  renderSavedList();
+  placeSavedMenu();
+  document.getElementById("savedName").focus();
+}
+// Open below the button, flipped to its right edge when it sits near the right of the window.
+function placeSavedMenu() {
+  const menu = document.getElementById("savedMenu");
+  if (menu.hidden) return;
+  menu.classList.remove("right");
+  if (menu.getBoundingClientRect().right > innerWidth - 8) menu.classList.add("right");
+  if (menu.getBoundingClientRect().left < 8) menu.classList.remove("right");
+}
+addEventListener("resize", placeSavedMenu);
+function finishRename(input, keep) {
+  const i = Number(input.dataset.i);
+  const name = input.value.trim();
+  renamingIdx = -1;
+  if (keep && name && savedSets[i]) {
+    const clash = savedSets.findIndex((p, j) => j !== i && p.name.toLowerCase() === name.toLowerCase());
+    if (clash < 0) { savedSets[i].name = name; storeSavedSets(); }
+  }
+  input.blur();
+  renderSavedList();
+  renderSavedButton();
+}
+document.getElementById("savedBtn").addEventListener("click", () => openSavedMenu(document.getElementById("savedMenu").hidden));
+document.getElementById("savedForm").addEventListener("submit", ev => {
+  ev.preventDefault();
+  const field = document.getElementById("savedName");
+  const s = currentSettings();
+  const name = field.value.trim() || describeSettings(s);
+  const at = savedSets.findIndex(p => p.name.toLowerCase() === name.toLowerCase());
+  if (at >= 0) savedSets[at] = { name, s }; else savedSets.push({ name, s });
+  storeSavedSets();
+  field.value = "";
+  renderSavedButton();
+  renderSavedList();
+});
+document.getElementById("savedList").addEventListener("click", ev => {
+  const b = ev.target.closest("button");
+  if (!b) return;
+  if (b.dataset.apply != null) {
+    applySettings(savedSets[Number(b.dataset.apply)].s);
+    openSavedMenu(false);
+  } else if (b.dataset.update != null) {
+    savedSets[Number(b.dataset.update)].s = currentSettings();
+    storeSavedSets();
+    renderSavedButton();
+  } else if (b.dataset.rename != null) {
+    renamingIdx = Number(b.dataset.rename);
+    renderSavedList();
+  } else if (b.dataset.del != null) {
+    savedSets.splice(Number(b.dataset.del), 1);
+    storeSavedSets();
+    renamingIdx = -1;
+    renderSavedList();
+    renderSavedButton();
+  }
+});
+document.getElementById("savedList").addEventListener("keydown", ev => {
+  if (!ev.target.classList.contains("saved-rename")) return;
+  if (ev.key === "Enter") { ev.preventDefault(); finishRename(ev.target, true); }
+  if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); finishRename(ev.target, false); }
+});
+document.getElementById("savedList").addEventListener("focusout", ev => {
+  if (ev.target.classList.contains("saved-rename") && renamingIdx >= 0) finishRename(ev.target, true);
+});
+// Drag a saved set up or down to reorder the list.
+document.getElementById("savedList").addEventListener("dragstart", ev => {
+  const item = ev.target.closest(".saved-item");
+  if (!item) return;
+  savedDrag = Number(item.dataset.i);
+  item.classList.add("dragging");
+  ev.dataTransfer.effectAllowed = "move";
+  ev.dataTransfer.setData("text/plain", String(savedDrag));
+});
+document.getElementById("savedList").addEventListener("dragover", ev => {
+  if (savedDrag < 0) return;
+  const over = ev.target.closest(".saved-item");
+  const list = document.getElementById("savedList");
+  const dragged = list.querySelector(".saved-item.dragging");
+  ev.preventDefault();
+  if (!over || !dragged || over === dragged) return;
+  const r = over.getBoundingClientRect();
+  list.insertBefore(dragged, ev.clientY > r.top + r.height / 2 ? over.nextSibling : over);
+});
+document.getElementById("savedList").addEventListener("drop", ev => { if (savedDrag >= 0) ev.preventDefault(); });
+document.getElementById("savedList").addEventListener("dragend", () => {
+  if (savedDrag < 0) return;
+  const order = [...document.querySelectorAll("#savedList .saved-item")].map(el => Number(el.dataset.i));
+  savedSets = order.map(i => savedSets[i]);
+  savedDrag = -1;
+  storeSavedSets();
+  renderSavedList();
+});
+document.addEventListener("click", ev => {
+  // composedPath() still holds the clicked button after the list re-rendered and removed it.
+  if (!document.getElementById("savedMenu").hidden && !ev.composedPath().includes(document.getElementById("saved"))) openSavedMenu(false);
+});
+document.addEventListener("keydown", ev => {
+  if (ev.key === "Escape" && !document.getElementById("savedMenu").hidden) openSavedMenu(false);
+});
+// Saved sets changed in another tab (or synced in) show up without a reload.
+addEventListener("storage", ev => {
+  if (ev.key !== SAVED_KEY) return;
+  try { savedSets = (JSON.parse(ev.newValue) || []).filter(p => p && p.name && p.s); } catch { savedSets = []; }
+  renderSavedButton();
+});
+
 load();
 setInterval(load, REFRESH_MS);
 </script>

@@ -4,6 +4,8 @@ A local dashboard of live AI-related [Polymarket](https://polymarket.com) market
 
 Market data comes from Polymarket's free public Gamma API (no API key, no build step) and refreshes every 60 seconds. Current private valuations (Nasdaq Private Market data shown on Polymarket's "valuation hit" pages) aren't in the public API, so `server.py` reads them from those pages and caches them for 15 minutes.
 
+**Saved settings** (the menu next to the volume filter) keeps named sets of tab, source, minimum volume, ranking and search. Save the current settings under a name, click one to switch to it, and update, rename, delete or drag to reorder them. They are stored with the other page preferences in `data/ui_prefs.json`, so they carry across browsers and devices. Switching between them makes no requests to Polymarket or Kalshi.
+
 ## Run
 
 ```bash
