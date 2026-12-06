@@ -83,7 +83,7 @@
   .subtabs button { font: inherit; font-size: 13px; background: none; border: none; border-bottom: 2px solid transparent; color: var(--text-secondary); padding: 4px 10px; cursor: pointer; }
   .subtabs button:hover { color: var(--text-primary); }
   .subtabs button[aria-selected="true"] { color: var(--text-primary); font-weight: 600; border-bottom-color: var(--text-primary); }
-  /* Saved settings: a menu of named sets of tab, source, volume, ranking and search. */
+  /* Saved settings: a menu of named sets of tab, source, volume, importance, ranking and search. */
   .saved { position: relative; }
   .savedbtn {
     background: var(--surface-1); color: var(--text-secondary); border: 1px solid var(--border);
@@ -220,6 +220,14 @@
       <option value="100000">$100k+ volume</option>
       <option value="1000000">$1M+ volume</option>
     </select>
+    <select id="minimp" title="Minimum importance (0–100: money at stake, current interest, confidence and how soon it resolves)">
+      <option value="0" selected>Any importance</option>
+      <option value="30">Importance 30+</option>
+      <option value="40">Importance 40+</option>
+      <option value="50">Importance 50+</option>
+      <option value="60">Importance 60+</option>
+      <option value="70">Importance 70+</option>
+    </select>
     <div class="saved" id="saved">
       <button class="savedbtn" id="savedBtn" aria-haspopup="true" aria-expanded="false" title="Save these settings under a name, or switch to a saved set">Saved settings ▾</button>
       <div class="saved-menu" id="savedMenu" hidden>
@@ -283,13 +291,13 @@ const AI_WORDS = /\b(ai|a\.i\.|agi|openai|anthropic|claude|fable|opus|sonnet|hai
 let events = [];
 let section = "all";
 let source = "all";  // "all", "polymarket" or "kalshi"
-// Your tab, source and volume filter are remembered in this browser (ranking has its own key).
+// Your tab, source, volume and importance filters are remembered in this browser (ranking has its own key).
 const VIEW_KEY = "ai-odds-board:view";
 const savedView = (() => { try { return JSON.parse(localStorage.getItem(VIEW_KEY)) || {}; } catch { return {}; } })();
 if (savedView.section) section = savedView.section;
 if (["all", "polymarket", "kalshi"].includes(savedView.source)) source = savedView.source;
 const saveView = () => {
-  try { localStorage.setItem(VIEW_KEY, JSON.stringify({ section, source, minVol: document.getElementById("minvol").value })); } catch {}
+  try { localStorage.setItem(VIEW_KEY, JSON.stringify({ section, source, minVol: document.getElementById("minvol").value, minImp: document.getElementById("minimp").value })); } catch {}
 };
 let valuations = new Map(); // event id → { company, current, history: [[unixSec, value]], source }
 
@@ -978,6 +986,7 @@ function render() {
   const matches = text => !terms.length || terms.some(t => text.toLowerCase().includes(t));
   renderValuations(matches);
   const minVol = Number(document.getElementById("minvol").value);
+  const minImp = Number(document.getElementById("minimp").value);
   const valsView = section === VALS_TAB;
   document.getElementById("ranks").hidden = valsView;
   if (valsView) {
@@ -990,7 +999,7 @@ function render() {
   document.getElementById("tiles-title").hidden = document.getElementById("tiles").hidden = !!ranked;
   const list = events
     .filter(e => source === "all" || e.source === source)
-    .filter(e => starView ? starred.has(e.id) : e.vol >= minVol)
+    .filter(e => starView ? starred.has(e.id) : e.vol >= minVol && (!minImp || importance(e) >= minImp))
     .filter(e => matches(`${e.title} ${e.markets.map(m => m.label).join(" ")}`))
     // A search looks across every category, not just the selected one.
     .filter(e => starView || q || (section === "all" ? e.topic !== "tech" : section === TECH_TAB ? e.topic === "tech" : e.sec === section))
@@ -1087,6 +1096,8 @@ document.addEventListener("click", ev => {
 document.getElementById("q").addEventListener("input", render);
 if (savedView.minVol != null && [...document.getElementById("minvol").options].some(o => o.value === savedView.minVol)) document.getElementById("minvol").value = savedView.minVol;
 document.getElementById("minvol").addEventListener("change", () => { saveView(); render(); });
+if (savedView.minImp != null && [...document.getElementById("minimp").options].some(o => o.value === savedView.minImp)) document.getElementById("minimp").value = savedView.minImp;
+document.getElementById("minimp").addEventListener("change", () => { saveView(); render(); });
 document.getElementById("sourceSeg").addEventListener("click", e => {
   const pick = e.target.closest("[data-source]")?.dataset.source;
   if (!pick) return;
@@ -1097,26 +1108,30 @@ document.getElementById("sourceSeg").addEventListener("click", e => {
 if (rank !== "standard" && !RANKS[rank]) rank = "standard";
 
 // ---------- Saved settings ----------
-// Named sets of tab, source, minimum volume, ranking and search, kept in localStorage (and so
+// Named sets of tab, source, minimum volume and importance, ranking and search, kept in localStorage (and so
 // synced to the server by /ui-prefs.js). Saving under an existing name replaces that set.
 const SAVED_KEY = "ai-odds-board:saved-settings";
-const SETTING_KEYS = ["section", "source", "minVol", "rank", "q"];
+const SETTING_KEYS = ["section", "source", "minVol", "minImp", "rank", "q"];
+// Sets saved before a setting existed get its default.
+const SETTING_DEFAULTS = { minImp: "0" };
 let savedSets = [];
 try { savedSets = (JSON.parse(localStorage.getItem(SAVED_KEY)) || []).filter(p => p && p.name && p.s); } catch {}
 const storeSavedSets = () => { try { localStorage.setItem(SAVED_KEY, JSON.stringify(savedSets)); } catch {} };
 const currentSettings = () => ({
   section, source, rank,
   minVol: document.getElementById("minvol").value,
+  minImp: document.getElementById("minimp").value,
   q: document.getElementById("q").value.trim(),
 });
-const sameSettings = (a, b) => SETTING_KEYS.every(k => String(a[k] ?? "") === String(b[k] ?? ""));
+const sameSettings = (a, b) => SETTING_KEYS.every(k => String(a[k] ?? SETTING_DEFAULTS[k] ?? "") === String(b[k] ?? SETTING_DEFAULTS[k] ?? ""));
 function describeSettings(s) {
   const tabs = { all: "All", starred: "Starred", [VALS_TAB]: "Private valuations", [TECH_TAB]: "Tech" };
   for (const x of SECTIONS) tabs[x.id] = x.name;
   const srcs = { all: "All sources", polymarket: "Polymarket", kalshi: "Kalshi" };
   const vol = [...document.getElementById("minvol").options].find(o => o.value === s.minVol)?.textContent || "";
   const rankName = { standard: "Standard", importance: "Importance", confidence: "Confidence", timeline: "Timeline", volume: "Volume" }[s.rank] || "";
-  const parts = [tabs[s.section] || s.section, srcs[s.source], vol, rankName && `by ${rankName}`];
+  const imp = Number(s.minImp) ? `Importance ${s.minImp}+` : "";
+  const parts = [tabs[s.section] || s.section, srcs[s.source], vol, imp, rankName && `by ${rankName}`];
   if (s.q) parts.push(`“${s.q}”`);
   return parts.filter(Boolean).join(" · ");
 }
@@ -1125,6 +1140,9 @@ function applySettings(s) {
   if (["all", "polymarket", "kalshi"].includes(s.source)) source = s.source;
   const mv = document.getElementById("minvol");
   if ([...mv.options].some(o => o.value === s.minVol)) mv.value = s.minVol;
+  const mi = document.getElementById("minimp");
+  const imp = String(s.minImp ?? SETTING_DEFAULTS.minImp);
+  if ([...mi.options].some(o => o.value === imp)) mi.value = imp;
   if (s.rank === "standard" || RANKS[s.rank]) {
     rank = s.rank;
     try { localStorage.setItem(RANK_KEY, rank); } catch {}
@@ -1150,7 +1168,7 @@ function renderSavedList() {
   const list = document.getElementById("savedList");
   const cur = currentSettings();
   if (!savedSets.length) {
-    list.innerHTML = `<div class="saved-empty">Nothing saved yet. Name the current tab, source, volume, ranking and search above to keep them.</div>`;
+    list.innerHTML = `<div class="saved-empty">Nothing saved yet. Name the current tab, source, volume, importance, ranking and search above to keep them.</div>`;
     return;
   }
   list.innerHTML = savedSets.map((p, i) => {
