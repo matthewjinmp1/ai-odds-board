@@ -70,7 +70,8 @@
     background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border);
     border-radius: 8px; padding: 5px 10px; font: inherit;
   }
-  input[type=search] { min-width: 220px; flex: 0 1 300px; }
+  /* The search box gives up width (down to 170px) before anything on the row wraps. */
+  input[type=search] { min-width: 0; flex: 1 1 170px; max-width: 300px; }
   .chip {
     background: var(--surface-1); border: 1px solid var(--border); color: var(--text-secondary);
     border-radius: 999px; padding: 3px 11px; cursor: pointer; font: inherit; font-size: 13px;
@@ -119,7 +120,12 @@
   .saved-act { background: none; border: none; color: var(--text-muted); cursor: pointer; font: inherit; font-size: 12px; padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
   .saved-act:hover { color: var(--text-primary); background: var(--border); }
   .saved-empty { color: var(--text-muted); font-size: 12px; padding: 6px; }
-  .status { color: var(--text-muted); font-size: 12px; margin-left: auto; }
+  /* The status takes whatever room the controls leave and trims itself (full text on hover)
+     instead of wrapping the theme button onto its own line. */
+  .status {
+    color: var(--text-muted); font-size: 12px; flex: 1 1 0; min-width: 130px; text-align: right;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
   main { padding: 20px 24px 60px; max-width: 1500px; margin: 0 auto; }
   h2 { font-size: 15px; margin: 28px 0 12px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: .06em; }
   h2 .count { color: var(--text-muted); font-weight: 400; }
@@ -201,7 +207,7 @@
     header, main { padding-left: 16px; padding-right: 16px; }
     .grid { grid-template-columns: 1fr; }
     .row { grid-template-columns: minmax(0, 1fr) 70px 42px 44px; }
-    input[type=search] { min-width: 0; flex: 1 1 100%; }
+    input[type=search] { min-width: 0; flex: 1 1 100%; max-width: none; }
   }
 </style>
 </head>
@@ -772,11 +778,14 @@ async function load() {
       .forEach(e => add(e, "tech"));
     events = [...seen.values()];
     const nKalshi = events.filter(e => e.source === "kalshi").length, nTech = events.filter(e => e.topic === "tech").length;
-    status.textContent = `${events.length - nTech} AI + ${nTech} tech markets${nKalshi ? ` (${nKalshi} from Kalshi)` : ""} · updated ${new Date().toLocaleTimeString()}`;
+    const at = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    // Time first, so a trimmed status still says when it last refreshed.
+    status.textContent = `Updated ${at} · ${events.length - nTech} AI + ${nTech} tech`;
+    status.title = `${events.length - nTech} AI + ${nTech} tech markets${nKalshi ? ` (${nKalshi} from Kalshi)` : ""} · updated ${new Date().toLocaleTimeString()}`;
     render();
     loadValuations();
   } catch (err) {
-    status.textContent = `Couldn't reach Polymarket (${err.message}). Retrying…`;
+    status.textContent = status.title = `Couldn't reach Polymarket (${err.message}). Retrying…`;
   }
 }
 
