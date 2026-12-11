@@ -12,6 +12,7 @@ Static files come from ai-dashboard/. Two extra endpoints:
 """
 from __future__ import annotations
 
+import gzip
 import json
 import re
 import threading
@@ -19,6 +20,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -111,13 +113,20 @@ class Handler(SimpleHTTPRequestHandler):
         if ui_prefs.handle_get(self, _UI_PREFS_PATH):
             return
         url = urllib.parse.urlparse(self.path)
-        if url.path == "/api/kalshi":
+        if url.path in ("/api/kalshi", "/api/polymarket"):
             with _lock:
-                body = json.dumps(_kalshi).encode()
+                body = json.dumps(_kalshi if url.path == "/api/kalshi" else _poly).encode()
+            if "gzip" in (self.headers.get("Accept-Encoding") or ""):
+                body = gzip.compress(body, 5)
+                gzipped = True
+            else:
+                gzipped = False
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            if gzipped:
+                self.send_header("Content-Encoding", "gzip")
             self.end_headers()
             return self.wfile.write(body)
         if url.path != "/api/valuation":
@@ -299,6 +308,123 @@ def refresh_kalshi() -> None:
     print(f"Kalshi: {len(events)} open AI events from {len(tickers)} series", flush=True)
 
 
+# ---------- Polymarket: fetched here on a schedule so the page loads at once ----------
+# The page used to ask Gamma for ~40 tag and search lists itself on every visit and every minute;
+# once Gamma slowed down that took minutes. Now one background loop fetches them (4 at a time),
+# keeps the last good copy on disk, and the page reads it from /api/polymarket.
+GAMMA_API = "https://gamma-api.polymarket.com"
+POLY_REFRESH = 60          # seconds between the end of one refresh and the start of the next
+POLY_WORKERS = 4
+# Tags that are AI by definition: every active event in them is kept.
+AI_TAGS = ["ai", "openai", "anthropic", "claude", "xai", "chatgpt", "deepseek", "grok", "llm", "ai-regulation",
+           "ai-safety", "compute", "artificial-intelligence", "humanoid", "robot", "optimus", "self-driving", "sam-altman"]
+# Broad tags with some AI events: the page keeps only events whose title looks AI-related.
+BROAD_TAGS = ["gemini", "google", "nvidia", "tech", "big-tech", "business", "ipos", "privates", "elon-musk"]
+# Free-text searches catch AI bets filed under unrelated tags (e.g. an AI executive order under politics).
+SEARCHES = ["AI", "artificial intelligence", "AGI", "superintelligence", "data center", "humanoid robot", "LLM",
+            "AI executive order", "AI bill", "AI regulation", "AI chips", "AI model"]
+# Tech bets (not AI) for the Tech tab, kept by the page when the title names a tech company or deal.
+TECH_TAGS = ["spacex", "tesla", "apple", "microsoft", "amazon", "meta", "acquisitions", "market-cap"]
+EVENT_FIELDS = ("id", "title", "slug", "volume", "volume24hr", "endDate", "icon", "image", "negRisk", "closed", "active")
+MARKET_FIELDS = ("id", "slug", "question", "groupItemTitle", "outcomes", "outcomePrices", "oneDayPriceChange",
+                 "volume", "endDate", "active", "closed")
+POLY_CACHE = Path(__file__).resolve().parent / "data" / "polymarket.json"
+_poly = {"events": {}, "groups": {"ai": [], "broad": [], "search": [], "tech": []}, "updated": None, "error": None}
+_poly_lists: dict[str, list] = {}   # last good event list per tag or search, reused when one fetch fails
+
+
+def gamma_get(path: str):
+    for attempt in range(4):
+        req = urllib.request.Request(GAMMA_API + path, headers={
+            "Accept": "application/json", "Accept-Encoding": "gzip", "User-Agent": "ai-odds-board/1.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                raw = r.read()
+                if r.headers.get("Content-Encoding") == "gzip":
+                    raw = gzip.decompress(raw)
+                return json.loads(raw)
+        except urllib.error.HTTPError as e:
+            if e.code != 429 and e.code < 500:
+                raise
+        except (urllib.error.URLError, ConnectionError, TimeoutError):
+            pass
+        time.sleep(3 * (attempt + 1))
+    raise RuntimeError(f"Polymarket request kept failing: {path}")
+
+
+def trim_event(e: dict) -> dict:
+    out = {k: e[k] for k in EVENT_FIELDS if k in e}
+    out["markets"] = [{k: m[k] for k in MARKET_FIELDS if k in m} for m in e.get("markets") or []]
+    return out
+
+
+def fetch_tag(tag: str) -> list:
+    out = []
+    for offset in range(0, 1000, 100):
+        page = gamma_get(f"/events?tag_slug={urllib.parse.quote(tag)}&active=true&closed=false&limit=100&offset={offset}")
+        out += page
+        if len(page) < 100:
+            break
+    return out
+
+
+def fetch_search(q: str) -> list:
+    return gamma_get(f"/public-search?q={urllib.parse.quote(q)}&limit_per_type=50&events_status=active").get("events") or []
+
+
+def load_poly_cache() -> None:
+    try:
+        cached = json.loads(POLY_CACHE.read_text())
+        _poly.update(events=cached["events"], groups=cached["groups"], updated=cached["updated"], error=None)
+    except (OSError, ValueError, KeyError):
+        pass
+
+
+def refresh_polymarket() -> None:
+    jobs = [("ai", "tag", t) for t in AI_TAGS] + [("broad", "tag", t) for t in BROAD_TAGS] \
+        + [("search", "search", q) for q in SEARCHES] + [("tech", "tag", t) for t in TECH_TAGS]
+
+    def run(job):
+        _, kind, name = job
+        key = f"{kind}:{name}"
+        try:
+            events = fetch_tag(name) if kind == "tag" else fetch_search(name)
+            _poly_lists[key] = [trim_event(e) for e in events]
+            return True
+        except Exception as e:  # one bad list shouldn't sink the rest; its last good copy stands in
+            print(f"Polymarket {key} failed: {e}", flush=True)
+            return False
+
+    with ThreadPoolExecutor(POLY_WORKERS) as pool:
+        ok = list(pool.map(run, jobs))
+    if ok.count(False) > len(jobs) // 2:
+        raise RuntimeError(f"{ok.count(False)} of {len(jobs)} Polymarket lists failed")
+    events, groups = {}, {"ai": [], "broad": [], "search": [], "tech": []}
+    for group, kind, name in jobs:
+        for e in _poly_lists.get(f"{kind}:{name}", []):
+            events.setdefault(str(e["id"]), e)
+            groups[group].append(str(e["id"]))
+    with _lock:
+        _poly.update(events=events, groups=groups, updated=time.time(), error=None)
+    POLY_CACHE.parent.mkdir(exist_ok=True)
+    tmp = POLY_CACHE.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"events": events, "groups": groups, "updated": _poly["updated"]}))
+    tmp.replace(POLY_CACHE)
+
+
+def polymarket_loop() -> None:
+    while True:
+        started = time.time()
+        try:
+            refresh_polymarket()
+            print(f"Polymarket: {len(_poly['events'])} events in {time.time() - started:.0f}s", flush=True)
+        except Exception as e:  # keep serving the last good copy
+            with _lock:
+                _poly["error"] = str(e)
+            print(f"Polymarket refresh failed: {e}", flush=True)
+        time.sleep(POLY_REFRESH)
+
+
 def kalshi_loop() -> None:
     while True:
         try:
@@ -314,7 +440,9 @@ def kalshi_loop() -> None:
 
 if __name__ == "__main__":
     load_kalshi_cache()
+    load_poly_cache()
     threading.Thread(target=kalshi_loop, daemon=True).start()
+    threading.Thread(target=polymarket_loop, daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", PORT), partial(Handler, directory=str(ROOT)))
     print(f"AI Odds Board on http://localhost:{PORT}")
     server.serve_forever()

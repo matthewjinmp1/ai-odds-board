@@ -260,18 +260,8 @@
 </main>
 
 <script>
-const API = "https://gamma-api.polymarket.com";
-// Polymarket tags that are AI by definition: every active event in them is kept.
-const AI_TAGS = ["ai", "openai", "anthropic", "claude", "xai", "chatgpt", "deepseek", "grok", "llm", "ai-regulation",
-  "ai-safety", "compute", "artificial-intelligence", "humanoid", "robot", "optimus", "self-driving", "sam-altman"];
-// Broad tags that contain some AI events: only events whose title looks AI-related are kept.
-const BROAD_TAGS = ["gemini", "google", "nvidia", "tech", "big-tech", "business", "ipos", "privates", "elon-musk"];
-// Free-text searches catch AI bets filed under unrelated tags (e.g. an AI executive order under politics).
-const SEARCHES = ["AI", "artificial intelligence", "AGI", "superintelligence", "data center", "humanoid robot", "LLM",
-  "AI executive order", "AI bill", "AI regulation", "AI chips", "AI model"];
-// Tech bets (not AI) get their own tab: these tags plus the broad ones, kept when the title names a
-// tech company or a deal, and left out of All so the AI board stays AI.
-const TECH_TAGS = ["spacex", "tesla", "apple", "microsoft", "amazon", "meta", "acquisitions", "market-cap"];
+// Polymarket lists (AI tags, broad tags, searches, tech tags) are fetched by server.py on a schedule
+// and read from /api/polymarket; the tag lists live there.
 const TECH_WORDS = /\b(tesla|spacex|starship|starlink|cybercab|robovan|roadster|cybertruck|apple|iphone|vision pro|microsoft|github|aws|google|alphabet|amazon|meta|instagram|whatsapp|nvidia|amd|intel|tsmc|qualcomm|broadcom|samsung|oracle|salesforce|ibm|palantir|uber|airbnb|stripe|paypal|discord|reddit|tiktok|bytedance|anduril|coinbase|robinhood|shopify|spotify|ipos?|market cap|largest company|acquired|acquire|acquisition|merger|ceos?|antitrust|semiconductors?|chips?|quantum|satellites?)\b/i;
 // Short-term share-price ladders ("What will NVIDIA (NVDA) hit in November?") and pop-culture bets aren't tech news.
 const TECH_SKIP = /\([A-Z]{1,5}\)|close above|searched|netflix|stranger things|airline|starbucks|chipotle|merck|moderna|jpmorgan/i;
@@ -328,23 +318,6 @@ const sourceBadge = e => e.source === "kalshi" ? `<span class="src" title="From 
 const fmtUSD = n => n >= 1e9 ? `$${(n/1e9).toFixed(1)}B` : n >= 1e6 ? `$${(n/1e6).toFixed(1)}M` : n >= 1e3 ? `$${(n/1e3).toFixed(0)}k` : `$${Math.round(n)}`;
 const pct = p => p >= 0.995 ? ">99%" : p > 0 && p < 0.005 ? "<1%" : `${Math.round(p * 100)}%`;
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-
-async function fetchTag(tag) {
-  const out = [];
-  for (let offset = 0; offset < 1000; offset += 100) {
-    const r = await fetch(`${API}/events?tag_slug=${tag}&active=true&closed=false&limit=100&offset=${offset}`);
-    if (!r.ok) break;
-    const page = await r.json();
-    out.push(...page);
-    if (page.length < 100) break;
-  }
-  return out;
-}
-
-async function searchEvents(q) {
-  const r = await fetch(`${API}/public-search?q=${encodeURIComponent(q)}&limit_per_type=50&events_status=active`);
-  return r.ok ? ((await r.json()).events || []) : [];
-}
 
 function yesPrice(m) {
   try {
@@ -756,14 +729,14 @@ function prepare(e, topic = "ai") {
 async function load() {
   const status = document.getElementById("status");
   try {
-    const [aiLists, broadLists, searchLists, kalshi, techLists] = await Promise.all([
-      Promise.all(AI_TAGS.map(t => fetchTag(t).catch(() => []))),
-      Promise.all(BROAD_TAGS.map(t => fetchTag(t).catch(() => []))),
-      Promise.all(SEARCHES.map(q => searchEvents(q).catch(() => []))),
-      // Kalshi's AI markets, gathered by server.py (already AI-only); empty if it isn't running.
+    const [poly, kalshi] = await Promise.all([
+      fetch("/api/polymarket").then(r => { if (!r.ok) throw new Error(`server ${r.status}`); return r.json(); }),
+      // Kalshi's AI markets, gathered by server.py (already AI-only).
       fetch("/api/kalshi").then(r => r.ok ? r.json() : {}).then(d => d.events || []).catch(() => []),
-      Promise.all(TECH_TAGS.map(t => fetchTag(t).catch(() => []))),
     ]);
+    if (!poly.updated) throw new Error("first download still running");
+    const group = name => [(poly.groups[name] || []).map(id => poly.events[id]).filter(Boolean)];
+    const [aiLists, broadLists, searchLists, techLists] = ["ai", "broad", "search", "tech"].map(group);
     const seen = new Map();
     const add = (e, topic) => { if (!seen.has(e.id)) { const p = prepare(e, topic); if (p) seen.set(e.id, p); } };
     aiLists.flat().forEach(e => add(e));
@@ -778,14 +751,14 @@ async function load() {
       .forEach(e => add(e, "tech"));
     events = [...seen.values()];
     const nKalshi = events.filter(e => e.source === "kalshi").length, nTech = events.filter(e => e.topic === "tech").length;
-    const at = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const at = new Date(poly.updated * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     // Time first, so a trimmed status still says when it last refreshed.
     status.textContent = `Updated ${at} · ${events.length - nTech} AI + ${nTech} tech`;
-    status.title = `${events.length - nTech} AI + ${nTech} tech markets${nKalshi ? ` (${nKalshi} from Kalshi)` : ""} · updated ${new Date().toLocaleTimeString()}`;
+    status.title = `${events.length - nTech} AI + ${nTech} tech markets${nKalshi ? ` (${nKalshi} from Kalshi)` : ""} · Polymarket refreshed ${new Date(poly.updated * 1000).toLocaleTimeString()} by the server, every minute${poly.error ? ` (last try failed: ${poly.error})` : ""}`;
     render();
     loadValuations();
   } catch (err) {
-    status.textContent = status.title = `Couldn't reach Polymarket (${err.message}). Retrying…`;
+    status.textContent = status.title = `Couldn't load Polymarket (${err.message}). Retrying…`;
   }
 }
 
