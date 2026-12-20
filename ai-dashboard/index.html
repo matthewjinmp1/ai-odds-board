@@ -265,10 +265,15 @@
 const TECH_WORDS = /\b(tesla|spacex|starship|starlink|cybercab|robovan|roadster|cybertruck|apple|iphone|vision pro|microsoft|github|aws|google|alphabet|amazon|meta|instagram|whatsapp|nvidia|amd|intel|tsmc|qualcomm|broadcom|samsung|oracle|salesforce|ibm|palantir|uber|airbnb|stripe|paypal|discord|reddit|tiktok|bytedance|anduril|coinbase|robinhood|shopify|spotify|ipos?|market cap|largest company|acquired|acquire|acquisition|merger|ceos?|antitrust|semiconductors?|chips?|quantum|satellites?)\b/i;
 // Short-term share-price ladders ("What will NVIDIA (NVDA) hit in November?") and pop-culture bets aren't tech news.
 const TECH_SKIP = /\([A-Z]{1,5}\)|close above|searched|netflix|stranger things|airline|starbucks|chipotle|merck|moderna|jpmorgan/i;
+// Policy & laws: regulation, bills, bans, moratoriums, export controls, courts, US-China deals.
+const POLICY_WORDS = /regulat|\blaws?\b|\bbills?\b|\bacts?\b|executive order|\bban(s|ned|ning)?\b|moratori|congress|senate|legislat|export|tariff|sanction|\bagree(s|d|ment)?\b|treaty|trade deal|nuclear deal|summit|lawsuit|\bsues?\b|\bsued\b|\bcourt\b|antitrust|\bftc\b|\bdoj\b|\bbis\b|charged|preempt|ruling|testif|government|federal|white house|pentagon|nationali|(sales|shipments) to china|china (ai )?chip|entity list|military companies list|copyright/i;
+// A policy bet without AI in its title still counts when it touches China, chips or tech.
+const CHINA_WORDS = /\bchin(a|ese)\b|\bxi\b|taiwan|huawei|rare earth|semiconductor|data centers?/i;
 const REFRESH_MS = 60_000;
 
-// First match wins, so order matters.
+// First match wins, so order matters: Policy comes first so "bill to block AI model releases" isn't a release.
 const SECTIONS = [
+  { id: "policy", name: "Policy & laws", re: POLICY_WORDS },
   { id: "releases", name: "Model releases", re: /(released|release|launch|debut|drop)/i },
   { id: "ipo", name: "IPOs", re: /\bipo\b|public ticker|list on|exchange will/i },
   { id: "valuation", name: "Valuations & market cap", re: /valuation|market cap|largest (company|private)|private compan|\$\d+ ?[tb]\b|flip/i },
@@ -281,6 +286,8 @@ const TECH_SECTIONS = [
   { id: "tech-cap", name: "Market cap", re: /market cap|largest company|valuation/i },
   { id: "tech-other", name: "Everything else tech", re: /./ },
 ];
+// Tab and Standard-view order (matching order is SECTIONS').
+const SECTIONS_SHOWN = ["releases", "ipo", "valuation", "bench", "policy", "other"].map(id => SECTIONS.find(s => s.id === id));
 const TECH_TAB = "tech";
 const AI_WORDS = /\b(ai|a\.i\.|agi|openai|anthropic|claude|fable|opus|sonnet|haiku|gpt|chatgpt|gemini|deepmind|grok|xai|llama|meta ai|deepseek|qwen|mistral|nvidia|data centers?|chatbots?|llms?|models?|robots?|robotics|humanoids?|optimus|self-driving|robotaxis?|waymo|gpus?|[abh]\d00|superintelligence|databricks|perplexity|lambda|anysphere|cursor|cohere|scale ai|cerebras|coreweave|groq|thinking machines|safe superintelligence|ssi|moonshot|kimi|minimax|z\.ai|figure ai)\b/i;
 
@@ -689,7 +696,7 @@ function estimateRaw(markets, negRisk, title) {
   return null;
 }
 
-function prepare(e, topic = "ai") {
+function prepare(e, topic = "ai", sec = null) {
   const markets = (e.markets || [])
     .filter(m => !m.closed && m.active !== false)
     .map(m => ({
@@ -722,7 +729,7 @@ function prepare(e, topic = "ai") {
     id: e.id, title: e.title, slug: e.slug, image: e.icon || e.image,
     source: e.source || "polymarket", url: e.url || `https://polymarket.com/event/${e.slug}`,
     vol: Number(e.volume) || 0, vol24: Number(e.volume24hr) || 0,
-    end: e.endDate, markets, sec: (topic === "tech" ? TECH_SECTIONS : SECTIONS).find(s => s.re.test(text)).id, topic, headline,
+    end: e.endDate, markets, sec: sec || (topic === "tech" ? TECH_SECTIONS : SECTIONS).find(s => s.re.test(text)).id, topic, headline,
   };
 }
 
@@ -736,15 +743,19 @@ async function load() {
     ]);
     if (!poly.updated) throw new Error("first download still running");
     const group = name => [(poly.groups[name] || []).map(id => poly.events[id]).filter(Boolean)];
-    const [aiLists, broadLists, searchLists, techLists] = ["ai", "broad", "search", "tech"].map(group);
+    const [aiLists, broadLists, searchLists, techLists, policyLists] = ["ai", "broad", "search", "tech", "policy"].map(group);
     const seen = new Map();
-    const add = (e, topic) => { if (!seen.has(e.id)) { const p = prepare(e, topic); if (p) seen.set(e.id, p); } };
+    const add = (e, topic, sec) => { if (!seen.has(e.id)) { const p = prepare(e, topic, sec); if (p) seen.set(e.id, p); } };
     aiLists.flat().forEach(e => add(e));
     // Broad tags and fuzzy search results: keep only events whose title looks AI-related.
-    [...broadLists.flat(), ...searchLists.flat()]
+    [...broadLists.flat(), ...searchLists.flat(), ...policyLists.flat()]
       .filter(e => !e.closed && e.active !== false && AI_WORDS.test(e.title))
       .forEach(e => add(e));
     kalshi.forEach(e => add(e));
+    // Policy bets without AI in the title (US-China deals, chip rules, tech laws) join Policy & laws.
+    [...policyLists.flat(), ...broadLists.flat(), ...searchLists.flat(), ...techLists.flat()]
+      .filter(e => !e.closed && e.active !== false && POLICY_WORDS.test(e.title) && (CHINA_WORDS.test(e.title) || TECH_WORDS.test(e.title)) && !TECH_SKIP.test(e.title))
+      .forEach(e => add(e, "ai", "policy"));
     // Tech: whatever is left in the tech and broad tags that names a tech company or deal.
     [...techLists.flat(), ...broadLists.flat()]
       .filter(e => !e.closed && e.active !== false && !AI_WORDS.test(e.title) && TECH_WORDS.test(e.title) && !TECH_SKIP.test(e.title))
@@ -831,7 +842,7 @@ function renderChips() {
   const nStar = events.filter(e => starred.has(e.id)).length;
   const opts = [
     { id: "all", name: "All" }, { id: "starred", name: `★ Starred${nStar ? ` (${nStar})` : ""}` },
-    ...SECTIONS, { id: VALS_TAB, name: "Private valuations" }, { id: TECH_TAB, name: "Tech", cls: "sep" },
+    ...SECTIONS_SHOWN, { id: VALS_TAB, name: "Private valuations" }, { id: TECH_TAB, name: "Tech", cls: "sep" },
   ];
   // A remembered tab that no longer exists (e.g. the old Timeline tab) falls back to All.
   if (!opts.some(o => o.id === section)) section = "all";
@@ -1004,7 +1015,7 @@ function render() {
   const empty = starView ? "No starred bets yet. Click ☆ on any bet to pin it here." : "No markets match.";
   document.getElementById("tiles").innerHTML = tiles.length ? tiles.map(e => tile(e, { drag: starView })).join("") : `<div class="empty">${empty}</div>`;
 
-  document.getElementById("sections").innerHTML = [...SECTIONS, ...TECH_SECTIONS].map(s => {
+  document.getElementById("sections").innerHTML = [...SECTIONS_SHOWN, ...TECH_SECTIONS].map(s => {
     const items = cardFirst(list.filter(e => e.sec === s.id));
     if (!items.length) return "";
     const hint = starView && items.length > 1 ? `<span class="hint">drag to reorder</span>` : "";

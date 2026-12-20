@@ -323,13 +323,16 @@ BROAD_TAGS = ["gemini", "google", "nvidia", "tech", "big-tech", "business", "ipo
 # Free-text searches catch AI bets filed under unrelated tags (e.g. an AI executive order under politics).
 SEARCHES = ["AI", "artificial intelligence", "AGI", "superintelligence", "data center", "humanoid robot", "LLM",
             "AI executive order", "AI bill", "AI regulation", "AI chips", "AI model"]
+# Policy bets that may not mention AI (US-China deals, export controls, tariffs), for the Policy & laws tab;
+# the page keeps only those that look like law or policy and touch China, chips or tech.
+POLICY_SEARCHES = ["US China", "China tariff", "export controls", "chip export", "data center moratorium", "AI law"]
 # Tech bets (not AI) for the Tech tab, kept by the page when the title names a tech company or deal.
 TECH_TAGS = ["spacex", "tesla", "apple", "microsoft", "amazon", "meta", "acquisitions", "market-cap"]
 EVENT_FIELDS = ("id", "title", "slug", "volume", "volume24hr", "endDate", "icon", "image", "negRisk", "closed", "active")
 MARKET_FIELDS = ("id", "slug", "question", "groupItemTitle", "outcomes", "outcomePrices", "oneDayPriceChange",
                  "volume", "endDate", "active", "closed")
 POLY_CACHE = Path(__file__).resolve().parent / "data" / "polymarket.json"
-_poly = {"events": {}, "groups": {"ai": [], "broad": [], "search": [], "tech": []}, "updated": None, "error": None}
+_poly = {"events": {}, "groups": {"ai": [], "broad": [], "search": [], "tech": [], "policy": []}, "updated": None, "error": None}
 _poly_lists: dict[str, list] = {}   # last good event list per tag or search, reused when one fetch fails
 
 
@@ -382,7 +385,8 @@ def load_poly_cache() -> None:
 
 def refresh_polymarket() -> None:
     jobs = [("ai", "tag", t) for t in AI_TAGS] + [("broad", "tag", t) for t in BROAD_TAGS] \
-        + [("search", "search", q) for q in SEARCHES] + [("tech", "tag", t) for t in TECH_TAGS]
+        + [("search", "search", q) for q in SEARCHES] + [("tech", "tag", t) for t in TECH_TAGS] \
+        + [("policy", "search", q) for q in POLICY_SEARCHES]
 
     def run(job):
         _, kind, name = job
@@ -399,7 +403,7 @@ def refresh_polymarket() -> None:
         ok = list(pool.map(run, jobs))
     if ok.count(False) > len(jobs) // 2:
         raise RuntimeError(f"{ok.count(False)} of {len(jobs)} Polymarket lists failed")
-    events, groups = {}, {"ai": [], "broad": [], "search": [], "tech": []}
+    events, groups = {}, {"ai": [], "broad": [], "search": [], "tech": [], "policy": []}
     for group, kind, name in jobs:
         for e in _poly_lists.get(f"{kind}:{name}", []):
             events.setdefault(str(e["id"]), e)
