@@ -139,6 +139,18 @@
   .tile .label { padding-right: 26px; }
   .tile .note { color: var(--text-muted); font-size: 11px; margin-top: 4px; font-variant-numeric: tabular-nums; }
   .src { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; color: #0b7a5a; border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; margin-right: 4px; vertical-align: 1px; }
+  .src.combo { color: var(--accent); }
+  .parts { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 6px; display: flex; flex-direction: column; gap: 3px; position: relative; z-index: 1; }
+  .card .parts { margin-top: 0; }
+  .parts a { display: flex; gap: 8px; font-size: 11px; color: var(--text-muted); text-decoration: none; }
+  .parts a:hover { color: var(--text-primary); }
+  .parts b { font-weight: 500; color: var(--text-secondary); }
+  .parts .pn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .parts .pg { flex: none; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+  .subtabs button.combine { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; }
+  .subtabs button.combine[aria-pressed="true"] { color: var(--text-primary); }
+  .combine .box { width: 14px; height: 14px; border: 1px solid var(--text-muted); border-radius: 4px; font-size: 10px; line-height: 12px; text-align: center; }
+  .combine[aria-pressed="true"] .box { background: var(--accent); border-color: var(--accent); color: #fff; }
   .tile-head { display: flex; gap: 10px; align-items: flex-start; }
   .tile-head img { width: 32px; height: 32px; border-radius: 7px; object-fit: cover; flex: none; }
   .val-tile .tile-head { align-items: center; }
@@ -310,18 +322,20 @@ let starred = new Set();
 try { starred = new Set(JSON.parse(localStorage.getItem(STAR_KEY) || "[]")); } catch {}
 // The Set's insertion order is the user's chosen order on the Starred page.
 const saveStars = () => { try { localStorage.setItem(STAR_KEY, JSON.stringify([...starred])); } catch {} };
-function toggleStar(id) {
-  starred.has(id) ? starred.delete(id) : starred.add(id);
+function toggleStar(ids) {
+  const on = ids.some(id => starred.has(id));
+  for (const id of ids) on ? starred.delete(id) : starred.add(id);
   saveStars();
   render();
 }
 const starBtn = e => {
-  const on = starred.has(e.id);
-  return `<button class="star ${on ? "on" : ""}" data-star="${esc(e.id)}" title="${on ? "Unstar" : "Star"} this bet" aria-label="${on ? "Unstar" : "Star"} this bet" aria-pressed="${on}">${on ? "★" : "☆"}</button>`;
+  const on = isStarred(e);
+  return `<button class="star ${on ? "on" : ""}" data-star="${esc(JSON.stringify(idsOf(e)))}" title="${on ? "Unstar" : "Star"} this bet" aria-label="${on ? "Unstar" : "Star"} this bet" aria-pressed="${on}">${on ? "★" : "☆"}</button>`;
 };
 
 // Bets come from Polymarket (the default, unlabelled) and Kalshi (labelled).
 const sourceBadge = e => e.source === "kalshi" ? `<span class="src" title="From Kalshi">Kalshi</span> ` : "";
+const topBadge = e => e.parts ? `<span class="src combo" title="Combined from ${e.parts.length} bets on the same event">${e.parts.length} bets</span> ` : sourceBadge(e);
 const fmtUSD = n => n >= 1e9 ? `$${(n/1e9).toFixed(1)}B` : n >= 1e6 ? `$${(n/1e6).toFixed(1)}M` : n >= 1e3 ? `$${(n/1e3).toFixed(0)}k` : `$${Math.round(n)}`;
 const pct = p => p >= 0.995 ? ">99%" : p > 0 && p < 0.005 ? "<1%" : `${Math.round(p * 100)}%`;
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -622,7 +636,7 @@ function numThresholds(real, title) {
     coverage: coverageOf(med), n: pts.length, consistency: consistencyOf(pts),
     precision: precisionOf(pts, opts, med.x, Math.abs(med.x) / 2),
   };
-  return { big: bigNum(med, f), sub: `${note}${rangeText(pts, f, opts)}`, conf };
+  return { big: bigNum(med, f), sub: `${note}${rangeText(pts, f, opts)}`, conf, mid: med.x, unit };
 }
 
 // "<500B | 500–750B | … | 1.5T+ | No IPO" or "0 | 1 | 2 | 3": mutually exclusive numeric buckets.
@@ -637,7 +651,7 @@ function numBuckets(real, none) {
     const mean = real.reduce((s, m) => s + m.num.x * m.p, 0) / tot;
     const sd = Math.sqrt(real.reduce((s, m) => s + m.p / tot * (m.num.x - mean) ** 2, 0));
     const conf = { coverage: happens, n, precision: 1 / (1 + 1.35 * sd / Math.max(mean / 2, 0.5)) };
-    return { big: `≈${f(mean)}`, sub: `expected value${cond}`, conf };
+    return { big: `≈${f(mean)}`, sub: `expected value${cond}`, conf, mid: mean, unit, happens: 1 - noneShare };
   }
   const b = real.map(m => ({ lo: m.num.lo ?? m.num.x, hi: m.num.hi ?? m.num.x, p: m.p / tot }))
     .sort((a, c) => (Number.isFinite(a.lo) ? a.lo : a.hi) - (Number.isFinite(c.lo) ? c.lo : c.hi));
@@ -657,7 +671,7 @@ function numBuckets(real, none) {
     coverage: happens * (inOpen ? 0.6 : 1), n, consistency: 1,
     precision: precisionOf(pts, {}, med.x, Math.abs(med.x) / 2),
   };
-  return { big: bigNum(med, f), sub: `implied median${cond}${rangeText(pts, f)}`, conf };
+  return { big: bigNum(med, f), sub: `implied median${cond}${rangeText(pts, f)}`, conf, mid: med.x, unit, happens: 1 - noneShare };
 }
 
 function estimate(markets, negRisk, title) {
@@ -729,9 +743,160 @@ function prepare(e, topic = "ai", sec = null) {
     id: e.id, title: e.title, slug: e.slug, image: e.icon || e.image,
     source: e.source || "polymarket", url: e.url || `https://polymarket.com/event/${e.slug}`,
     vol: Number(e.volume) || 0, vol24: Number(e.volume24hr) || 0,
-    end: e.endDate, markets, sec: sec || (topic === "tech" ? TECH_SECTIONS : SECTIONS).find(s => s.re.test(text)).id, topic, headline,
+    end: e.endDate, markets, negRisk, sec: sec || (topic === "tech" ? TECH_SECTIONS : SECTIONS).find(s => s.re.test(text)).id, topic, headline,
   };
 }
+
+// ---------- Combined: several bets on the same event become one ----------
+// "Next GPT Sol (6.3+) released by…?", "… released on…?" and Kalshi's "When will OpenAI release Sol 6.3+?"
+// all ask when one thing happens. With the toggle on they are one card, with one best guess.
+const COMBINE_KEY = "ai-odds-board:combine";
+let combine = false;
+try { combine = localStorage.getItem(COMBINE_KEY) === "1"; } catch {}
+
+const MONTH_RE = "(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*";
+const DEADLINE_RE = new RegExp(`\\b(?:by|before|on|in)\\s+(?:by\\s+)?(?:the\\s+)?(?:end of\\s+)?(?:\\.{2,}|…|_+|${MONTH_RE}(?:\\s+\\d{1,2}\\b(?!\\d))?(?:,?\\s*20\\d\\d)?|20\\d\\d)|\\b(?:by|on)\\s*(?:\\.{2,}|…|_+|\\?|$)|\\bthis year\\b|\\bin which month\\b`, "gi");
+const FILLER = new Set("a an the it its is be been has have to of or and will when next new model models officially announce announced announces law legislation opens open opening over for".split(" "));
+const LABS = new Set(["openai", "anthropic", "google", "xai", "spacex", "moonshot", "ai", "alibaba", "meta"]);
+const stem = w => w.length < 4 || /\d/.test(w) ? w : w.replace(/(?:ed|es|s|e)$/, "");
+// What a title is about, as a sorted list of its telling words. Deadlines are dropped when `anyDate`.
+function subjectOf(title, anyDate) {
+  let t = title.toLowerCase().replace(/[’']s\b/g, "");
+  // Announcing an IPO comes well before listing, so it stays a different event.
+  t = t.replace(/officially announce an ipo/, "ipo-announcement").replace(/\breplaced as\b/, "out as").replace(/made available/, "released");
+  t = anyDate ? t.replace(DEADLINE_RE, " ") : t.replace(/\babove _+/, " ");
+  let words = t.replace(/higher strikes/, "").replace(/[^a-z0-9.+#$%&-]+/g, " ").split(" ").map(w => w.replace(/^[.-]+|[.-]+$/g, "")).filter(Boolean);
+  words = words.flatMap(w => /^gpt-\d/.test(w) ? ["gpt", w.slice(4)] : [w]);
+  // "GPT Sol" is Sol and "Claude Haiku" is Haiku; "GPT-7" and "Claude 6" keep the family name.
+  const has = re => words.some(w => re.test(w));
+  if (has(/^(sol|astra|terra|luna)$/)) words = words.filter(w => w !== "gpt");
+  if (has(/^(haiku|sonnet|opus|fable|mythos)$/)) words = words.filter(w => w !== "claude");
+  if (has(/^debut$/)) words = words.filter(w => w !== "text" && w !== "score");
+  // Who releases a model is implied by its name.
+  if (has(/^releas/)) { const rest = words.filter(w => !LABS.has(w)); if (rest.some(w => /\d/.test(w))) words = rest; }
+  return [...new Set(words.filter(w => !FILLER.has(w)).map(stem))].sort().join(" ");
+}
+
+// The last moment a yes/no title allows: "before 2028", "by December 31, 2027", "in 2026" (this year only).
+function titleDeadline(title, endMs) {
+  let m = title.match(/\bbefore (20\d\d)\b/i);
+  if (m) return new Date(+m[1], 0, 1).getTime();
+  m = title.match(new RegExp(`\\bby (${MONTH_RE} \\d{1,2}(?:,? 20\\d\\d)?)\\s*\\?`, "i"));
+  if (m) { const d = parseDay(m[1], endMs); return d == null ? null : d + DAY; }
+  m = title.match(/\bin (20\d\d)\s*\?/i);
+  const year = new Date().getFullYear();
+  return (m && +m[1] === year) || (/\bthis year\s*\?/i.test(title) && endMs && new Date(endMs - 2 * DAY).getFullYear() === year)
+    ? new Date(year + 1, 0, 1).getTime() : null;
+}
+
+// A window label, including the open first one ("On or prior to Dec 3", "Dec 24 or earlier", "January 1-8").
+function dateWindow(label, endMs) {
+  const s = label.replace(/^((?:[a-z]{3,9})\.? \d{1,2})\s*-\s*(\d{1,2})$/i, (_, a, b) => `${a}–${a.replace(/\d+$/, b)}`);
+  const first = s.match(/^(?:on or prior to|on or before|prior to|before)\s+(.+)$/i) || s.match(/^(.+?)\s+or (?:earlier|before)$/i);
+  const d = parseDateBucket(first ? first[1] : s, endMs);
+  return d && first ? { lo: -Infinity, hi: /^(prior to|before)/i.test(s) ? d.lo : d.hi } : d;
+}
+
+// One bet as a curve of "chance it has happened by x", from now on: { pts, last, n, weight, corr } or null.
+// Bets with more money traded weigh more (square root), and ones whose prices add up to far more than 100% weigh less.
+function dateCurve(e) {
+  const now = Date.now(), money = Math.sqrt(e.vol + 1);
+  const done = (pts, weight, single) => pts.length ? { e, pts: [{ x: now, y: 0 }, ...pts], n: pts.length, weight, corr: pts.corr || 0, single } : null;
+  if (e.markets.length === 1 && !e.markets[0].date) {
+    const m = e.markets[0], hi = titleDeadline(e.title, m.end);
+    return hi && !/_{2,}/.test(e.title) ? done([{ x: hi - 1, y: m.p }].filter(p => p.x > now), money, true) : null;
+  }
+  const real = e.markets.filter(m => !NONE_RE.test(m.label));
+  const wins = real.map(m => m.date || dateWindow(m.label, m.end));
+  if (!real.length || !wins.every(Boolean)) return null;
+  if (!e.negRisk) return done(monotoneUp(real.map((m, i) => ({ x: wins[i].hi - 1, y: m.p })).filter(p => p.x > now).sort((a, b) => a.x - b.x)), money);
+  // "Released on" windows: the "No release by" bet says whether it happens, the days still to come say when.
+  const noneP = e.markets.filter(m => NONE_RE.test(m.label)).reduce((s, m) => s + m.p, 0);
+  const total = real.reduce((s, m) => s + m.p, 0) + noneP;
+  const ahead = real.map((m, i) => ({ x: wins[i].hi - 1, p: m.p })).filter(b => b.x > now).sort((a, b) => a.x - b.x);
+  const sum = ahead.reduce((s, b) => s + b.p, 0);
+  if (!(sum > 0)) return null;
+  const happens = noneP > 0 && noneP < 1 ? 1 - noneP : Math.min(1, sum);
+  let cum = 0;
+  return done(ahead.map(b => ({ x: b.x, y: cum += b.p / sum * happens })), money / Math.max(1, total));
+}
+
+// Pool the curves. Each implies a daily chance between its points (as in `crossing`); every stretch of time
+// takes the weighted average of the bets that cover it, so a bet that stops early only counts up to there.
+function poolDates(curves) {
+  const odds = y => -Math.log(1 - Math.min(y, 0.995));
+  const at = (c, x) => {
+    const i = c.pts.findIndex(p => p.x >= x);
+    if (i <= 0) return i ? null : 0;
+    const a = c.pts[i - 1], b = c.pts[i];
+    return odds(a.y) + (odds(b.y) - odds(a.y)) * (x - a.x) / (b.x - a.x);
+  };
+  const xs = [...new Set(curves.flatMap(c => c.pts.slice(1).map(p => p.x)))].sort((a, b) => a - b);
+  const pts = [{ x: curves[0].pts[0].x, y: 0 }];
+  let prev = pts[0].x, sum = 0;
+  for (const x of xs) {
+    const on = curves.filter(c => c.pts.at(-1).x >= x), w = on.reduce((s, c) => s + c.weight, 0);
+    sum += on.reduce((s, c) => s + c.weight * (at(c, x) - at(c, Math.max(prev, c.pts[0].x))), 0) / w;
+    pts.push({ x, y: 1 - Math.exp(-sum) });
+    prev = x;
+  }
+  // Contradictions: within each bet, plus how far the bets sit from the pooled curve.
+  const y = new Map(pts.map(p => [p.x, p.y])), W = curves.reduce((s, c) => s + c.weight, 0);
+  pts.corr = curves.reduce((s, c) => s + c.weight * (c.corr + c.pts.slice(1).reduce((t, p) => t + Math.abs(p.y - y.get(p.x)), 0) / c.n), 0) / W;
+  return pts;
+}
+
+function combinedHeadline(list, curves) {
+  const vol = list.reduce((s, e) => s + e.vol, 0);
+  if (curves) {
+    const pts = poolDates(curves), last = pts.at(-1);
+    if (pts.length === 2 && curves.every(c => c.single)) return { big: pct(last.y), sub: `chance it happens by ${fmtDate(last.x)}`, kind: "Odds" };
+    const r = dateResult(pts, x => fmtDate(x), pts[0].x, last.y, last.x, curves.reduce((s, c) => s + c.n, 0));
+    if (r.conf) r.conf = confidence(r.conf, vol);
+    return { kind: "Best guess", ...r };
+  }
+  // Numbers: the average of the bets' own best guesses.
+  const w = e => Math.sqrt(e.vol + 1) * (e.headline.happens ?? 1), W = list.reduce((s, e) => s + w(e), 0);
+  const avg = f => list.reduce((s, e) => s + w(e) * f(e), 0) / W;
+  const mid = avg(e => e.headline.mid), conf = { n: list.reduce((s, e) => s + e.headline.conf.n, 0) };
+  for (const k of ["coverage", "precision", "consistency"]) conf[k] = avg(e => e.headline.conf[k]);
+  return { kind: "Best guess", big: `~${fmtVal(mid, list[0].headline.unit)}`, sub: "average of the bets below, by money traded", conf: confidence(conf, vol) };
+}
+
+function combineEvents(all) {
+  const groups = new Map(), out = [];
+  for (const e of all) {
+    const curve = dateCurve(e), number = !curve && e.headline.mid != null;
+    const key = curve ? `when|${subjectOf(e.title, true)}` : number ? `${e.headline.unit}|${subjectOf(e.title)}` : `id|${e.id}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ e, curve });
+  }
+  for (const [key, g] of groups) {
+    if (g.length < 2) { out.push(g[0].e); continue; }
+    g.sort((a, b) => b.e.vol - a.e.vol);
+    const list = g.map(x => x.e), main = list[0];
+    const sum = k => list.reduce((s, e) => s + e[k], 0);
+    out.push({ ...main, id: `combined:${key}`, parts: g.map(x => describePart(x.e, x.curve)), vol: sum("vol"), vol24: sum("vol24"),
+      image: main.image || list.find(e => e.image)?.image, markets: list.flatMap(e => e.markets),
+      end: list.map(e => e.end).filter(Boolean).sort().at(-1), topic: list.some(e => e.topic === "ai") ? "ai" : main.topic,
+      headline: combinedHeadline(list, key.startsWith("when|") ? g.map(x => x.curve) : null) });
+  }
+  return out;
+}
+// The bets the page works with: as listed, or combined.
+const board = list => combine ? combineEvents(list) : list;
+// Stars belong to the single bets; a combined card is starred when any of its bets is.
+const idsOf = e => e.parts ? e.parts.map(p => p.id) : [e.id];
+const isStarred = e => idsOf(e).some(id => starred.has(id));
+// How one of the combined bets asks the question, and what it says by itself.
+function describePart(e, curve) {
+  if (!curve) return { ...e, how: e.title, guess: e.headline.big };
+  const pts = curve.pts, last = pts.at(-1);
+  if (curve.single) return { ...e, how: `by ${fmtDate(last.x)}`, guess: e.headline.big };
+  const own = e.headline.kind === "Best guess" ? e.headline : dateResult(pts, x => fmtDate(x), pts[0].x, last.y, last.x, curve.n);
+  return { ...e, how: e.negRisk ? "on date" : "by date", guess: own.big };
+}
+const partsList = e => !e.parts ? "" : `<div class="parts">${e.parts.map(p => `<a href="${esc(p.url)}" target="_blank" rel="noopener" draggable="false" title="${esc(`${p.title}\n${p.source === "kalshi" ? "Kalshi" : "Polymarket"} · ${fmtUSD(p.vol)} vol\n${p.guess}`)}"><span class="pn"><b>${p.source === "kalshi" ? "Kalshi" : "Polymarket"}</b> ${esc(p.how)} · ${fmtUSD(p.vol)}</span><span class="pg">${esc(p.guess)}</span></a>`).join("")}</div>`;
 
 async function load() {
   const status = document.getElementById("status");
@@ -839,7 +1004,7 @@ function renderValuations(matches) {
 
 function renderChips() {
   const el = document.getElementById("chips");
-  const nStar = events.filter(e => starred.has(e.id)).length;
+  const nStar = board(events).filter(isStarred).length;
   const opts = [
     { id: "all", name: "All" }, { id: "starred", name: `★ Starred${nStar ? ` (${nStar})` : ""}` },
     ...SECTIONS_SHOWN, { id: VALS_TAB, name: "Private valuations" }, { id: TECH_TAB, name: "Tech", cls: "sep" },
@@ -852,13 +1017,21 @@ function renderChips() {
   // Second row: how to order the bets in the chosen tab.
   const ranks = [["standard", "Standard"], ["importance", "Importance"], ["confidence", "Confidence"], ["timeline", "Timeline"], ["volume", "Volume"]];
   const rk = document.getElementById("ranks");
-  rk.innerHTML = `<span class="subtabs-label">Rank by</span>` + ranks.map(([id, name]) => `<button role="tab" aria-selected="${id === rank}" data-rank="${id}">${name}</button>`).join("");
+  rk.innerHTML = `<span class="subtabs-label">Rank by</span>` + ranks.map(([id, name]) => `<button role="tab" aria-selected="${id === rank}" data-rank="${id}">${name}</button>`).join("")
+    + `<button class="combine" id="combineBtn" aria-pressed="${combine}" title="Merge bets on the same event into one card, such as released by, released on and Kalshi's version, with one best guess"><span class="box">${combine ? "✓" : ""}</span>Combined</button>`;
   rk.querySelectorAll("[data-rank]").forEach(b => b.onclick = () => {
     rank = b.dataset.rank;
     try { localStorage.setItem(RANK_KEY, rank); } catch {}
     render();
   });
+  document.getElementById("combineBtn").onclick = () => setCombine(!combine);
   renderSavedButton();
+}
+
+function setCombine(on) {
+  combine = on;
+  try { localStorage.setItem(COMBINE_KEY, on ? "1" : "0"); } catch {}
+  render();
 }
 
 function row(m) {
@@ -879,19 +1052,19 @@ function card(e) {
   const url = e.url;
   const rows = e.markets.map(row);
   const drag = section === "starred";
-  return `<article class="card" data-id="${esc(e.id)}"${drag ? ` draggable="true"` : ""}>
+  return `<article class="card" data-id="${esc(e.id)}" data-ids="${esc(JSON.stringify(idsOf(e)))}"${drag ? ` draggable="true"` : ""}>
     <div class="card-head">
       ${e.image ? `<img src="${esc(e.image)}" alt="" loading="lazy" draggable="false" onerror="this.remove()">` : ""}
       <div>
         <a href="${url}" target="_blank" rel="noopener" draggable="false">${esc(e.title)}</a>
-        <div class="meta">${sourceBadge(e)}${fmtUSD(e.vol)} vol · ${fmtUSD(e.vol24)} 24h${e.end ? ` · ends ${new Date(e.end).toLocaleDateString()}` : ""}</div>
+        <div class="meta">${topBadge(e)}${fmtUSD(e.vol)} vol · ${fmtUSD(e.vol24)} 24h${e.end ? ` · ends ${new Date(e.end).toLocaleDateString()}` : ""}</div>
       </div>
       ${starBtn(e)}
     </div>
     ${valuations.has(e.id) ? (v => `<div class="now">Now: <b>${fmtVal(v.current, "money")}</b> <span class="chgs">${chgSpan(valChange(v, 30), "30d")}</span>${sparkline(v)}</div>`)(valuations.get(e.id)) : ""}
     ${e.markets.length > 1 ? `<div class="headline ${e.headline.kind === "Best guess" ? "est" : ""}"><span class="k">${e.headline.kind}</span> <b>${esc(e.headline.big)}</b>${awayText(e.headline)}${confBadge(e.headline.conf)}<div class="hsub">${esc(e.headline.sub)}</div></div>` : ""}
-    <div class="rows">${rows.slice(0, SHOW).join("")}<div class="hidden" hidden>${rows.slice(SHOW).join("")}</div></div>
-    ${rows.length > SHOW ? `<button class="more">Show ${rows.length - SHOW} more</button>` : ""}
+    ${e.parts ? partsList(e) : `<div class="rows">${rows.slice(0, SHOW).join("")}<div class="hidden" hidden>${rows.slice(SHOW).join("")}</div></div>
+    ${rows.length > SHOW ? `<button class="more">Show ${rows.length - SHOW} more</button>` : ""}`}
   </article>`;
 }
 
@@ -900,15 +1073,16 @@ let dragId = null, renderPending = false;
 // `plainDate` drops the "~" from estimated dates (timeline); `note` adds a line (e.g. volume).
 function tile(e, { rank, drag, plainDate, note } = {}) {
   return `
-    <div class="tile" title="${esc(e.title)}" data-id="${esc(e.id)}"${drag ? ` draggable="true"` : ""}>
+    <div class="tile" title="${esc(e.title)}" data-id="${esc(e.id)}" data-ids="${esc(JSON.stringify(idsOf(e)))}"${drag ? ` draggable="true"` : ""}>
       <a class="cover" href="${esc(e.url)}" target="_blank" rel="noopener" aria-label="${esc(e.title)}" draggable="false"></a>
       ${starBtn(e)}
-      <div class="tile-head">${e.image ? `<img src="${esc(e.image)}" alt="" loading="lazy" draggable="false" onerror="this.remove()">` : ""}<div class="label">${sourceBadge(e)}${esc(e.title)}</div></div>
+      <div class="tile-head">${e.image ? `<img src="${esc(e.image)}" alt="" loading="lazy" draggable="false" onerror="this.remove()">` : ""}<div class="label">${topBadge(e)}${esc(e.title)}</div></div>
       <div class="kind ${e.headline.kind === "Best guess" ? "est" : ""}">${rank ? `<span class="rank">#${rank}</span> ` : ""}${e.headline.kind}</div>
       <div class="big">${esc(plainDate ? e.headline.big.replace(/^~/, "") : e.headline.big)}${awayText(e.headline)}</div>
       ${confBadge(e.headline.conf)}
       <div class="sub">${esc(e.headline.sub)}</div>
       ${note ? `<div class="note">${esc(note)}</div>` : ""}
+      ${partsList(e)}
     </div>`;
 }
 
@@ -990,20 +1164,20 @@ function render() {
   const starView = section === "starred";
   const ranked = rank !== "standard" && RANKS[rank];
   document.getElementById("tiles-title").hidden = document.getElementById("tiles").hidden = !!ranked;
-  const list = events
-    .filter(e => source === "all" || e.source === source)
-    .filter(e => starView ? starred.has(e.id) : e.vol >= minVol && (!minImp || importance(e) >= minImp))
-    .filter(e => matches(`${e.title} ${e.markets.map(m => m.label).join(" ")}`))
+  const list = board(events.filter(e => source === "all" || e.source === source))
+    .filter(e => starView ? isStarred(e) : e.vol >= minVol && (!minImp || importance(e) >= minImp))
+    .filter(e => matches(`${(e.parts || [e]).map(p => p.title).join(" ")} ${e.markets.map(m => m.label).join(" ")}`))
     // A search looks across every category, not just the selected one.
     .filter(e => starView || q || (section === "all" ? e.topic !== "tech" : section === TECH_TAB ? e.topic === "tech" : e.sec === section))
     .sort((a, b) => b.vol - a.vol);
   if (starView) {
     const order = [...starred];
-    list.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+    const place = e => Math.min(...idsOf(e).map(id => order.indexOf(id)).filter(i => i >= 0));
+    list.sort((a, b) => place(a) - place(b));
   }
   // While searching, bets showing the term on the card (title or headline) come before ones that
   // only match an outcome further down. Timeline keeps its date order.
-  const onCard = e => terms.some(t => `${e.title} ${e.headline.big}`.toLowerCase().includes(t));
+  const onCard = e => terms.some(t => `${(e.parts || [e]).map(p => p.title).join(" ")} ${e.headline.big}`.toLowerCase().includes(t));
   const cardFirst = items => !q || starView || rank === "timeline" ? items : [...items.filter(onCard), ...items.filter(e => !onCard(e))];
   if (ranked) return renderRanked(list, starView, cardFirst);
 
@@ -1072,7 +1246,7 @@ mainEl.addEventListener("dragover", ev => {
 mainEl.addEventListener("drop", ev => { if (dragId) ev.preventDefault(); });
 mainEl.addEventListener("dragend", () => {
   if (!dragId) return;
-  const shown = [...dragBox.children].map(el => el.dataset.id).filter(Boolean);
+  const shown = [...dragBox.children].flatMap(el => el.dataset.ids ? JSON.parse(el.dataset.ids) : []).filter(id => starred.has(id));
   const inBox = new Set(shown);
   let k = 0;
   starred = new Set([...starred].map(id => inBox.has(id) ? shown[k++] : id));
@@ -1084,7 +1258,7 @@ mainEl.addEventListener("dragend", () => {
 
 document.addEventListener("click", ev => {
   const b = ev.target.closest("[data-star]");
-  if (b) { ev.preventDefault(); toggleStar(b.dataset.star); }
+  if (b) { ev.preventDefault(); toggleStar(JSON.parse(b.dataset.star)); }
 });
 document.getElementById("q").addEventListener("input", render);
 if (savedView.minVol != null && [...document.getElementById("minvol").options].some(o => o.value === savedView.minVol)) document.getElementById("minvol").value = savedView.minVol;
@@ -1104,19 +1278,19 @@ if (rank !== "standard" && !RANKS[rank]) rank = "standard";
 // Named sets of tab, source, minimum volume and importance, ranking and search, kept in localStorage (and so
 // synced to the server by /ui-prefs.js). Saving under an existing name replaces that set.
 const SAVED_KEY = "ai-odds-board:saved-settings";
-const SETTING_KEYS = ["section", "source", "minVol", "minImp", "rank", "q"];
+const SETTING_KEYS = ["section", "source", "minVol", "minImp", "rank", "q", "combine"];
 // Sets saved before a setting existed get its default.
 const SETTING_DEFAULTS = { minImp: "0" };
 let savedSets = [];
 try { savedSets = (JSON.parse(localStorage.getItem(SAVED_KEY)) || []).filter(p => p && p.name && p.s); } catch {}
 const storeSavedSets = () => { try { localStorage.setItem(SAVED_KEY, JSON.stringify(savedSets)); } catch {} };
 const currentSettings = () => ({
-  section, source, rank,
+  section, source, rank, combine: combine ? "1" : "0",
   minVol: document.getElementById("minvol").value,
   minImp: document.getElementById("minimp").value,
   q: document.getElementById("q").value.trim(),
 });
-const sameSettings = (a, b) => SETTING_KEYS.every(k => String(a[k] ?? SETTING_DEFAULTS[k] ?? "") === String(b[k] ?? SETTING_DEFAULTS[k] ?? ""));
+const sameSettings = (a, b) => SETTING_KEYS.every(k => (k === "combine" && (a[k] == null || b[k] == null)) || String(a[k] ?? SETTING_DEFAULTS[k] ?? "") === String(b[k] ?? SETTING_DEFAULTS[k] ?? ""));
 function describeSettings(s) {
   const tabs = { all: "All", starred: "Starred", [VALS_TAB]: "Private valuations", [TECH_TAB]: "Tech" };
   for (const x of SECTIONS) tabs[x.id] = x.name;
@@ -1125,6 +1299,7 @@ function describeSettings(s) {
   const rankName = { standard: "Standard", importance: "Importance", confidence: "Confidence", timeline: "Timeline", volume: "Volume" }[s.rank] || "";
   const imp = Number(s.minImp) ? `Importance ${s.minImp}+` : "";
   const parts = [tabs[s.section] || s.section, srcs[s.source], vol, imp, rankName && `by ${rankName}`];
+  if (s.combine === "1") parts.push("Combined");
   if (s.q) parts.push(`“${s.q}”`);
   return parts.filter(Boolean).join(" · ");
 }
@@ -1139,6 +1314,10 @@ function applySettings(s) {
   if (s.rank === "standard" || RANKS[s.rank]) {
     rank = s.rank;
     try { localStorage.setItem(RANK_KEY, rank); } catch {}
+  }
+  if (s.combine != null) {
+    combine = s.combine === "1";
+    try { localStorage.setItem(COMBINE_KEY, s.combine); } catch {}
   }
   document.getElementById("q").value = s.q || "";
   saveView();

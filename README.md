@@ -6,6 +6,8 @@ Market data comes from Polymarket's free public Gamma API (no API key, no build 
 
 An **importance filter** next to the volume filter hides bets below a chosen importance score (30+ to 70+; the same 0–100 score the Importance ranking uses). Like the volume filter, it doesn't apply on the Starred tab.
 
+**Combined** (beside the rankings) merges bets on the same event into one card: "released by…?", "released on…?" and Kalshi's version of the same question, plus yes/no bets with a deadline ("before 2028?"). Bets match when their titles say the same thing once dates, filler words and the lab's name are removed, so near-misses stay apart (announcing an IPO is not the same as listing). The merged best guess pools the bets' day-by-day chances, weighting each by the square root of the money traded, and lowers its confidence when they disagree; bets on a number (a debut score, a market cap) get a weighted average. Each card lists its bets with their own guess and a link. A combined card is starred if any of its bets is. It makes no requests.
+
 **Saved settings** (the menu next to the filters) keeps named sets of tab, source, minimum volume and importance, ranking and search. Save the current settings under a name, click one to switch to it, and update, rename, delete or drag to reorder them. They are stored with the other page preferences in `data/ui_prefs.json`, so they carry across browsers and devices. Switching between them makes no requests to Polymarket or Kalshi.
 
 ## Run
