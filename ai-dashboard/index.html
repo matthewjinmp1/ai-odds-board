@@ -137,6 +137,7 @@
   .tile { position: relative; }
   .tile .cover { position: absolute; inset: 0; border-radius: inherit; }
   .tile .label { padding-right: 26px; }
+  .tile:has(.unblock) .label { padding-right: 66px; }
   .tile .note { color: var(--text-muted); font-size: 11px; margin-top: 4px; font-variant-numeric: tabular-nums; }
   .src { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; color: #0b7a5a; border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; margin-right: 4px; vertical-align: 1px; }
   .src.combo { color: var(--accent); }
@@ -154,17 +155,31 @@
   .tile-head { display: flex; gap: 10px; align-items: flex-start; }
   .tile-head img { width: 32px; height: 32px; border-radius: 7px; object-fit: cover; flex: none; }
   .val-tile .tile-head { align-items: center; }
-  .star {
-    background: none; border: none; cursor: pointer; padding: 2px; line-height: 1;
-    font-size: 18px; color: var(--text-muted); flex: none; margin-left: auto;
+  .acts { display: flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
+  .tile .acts { position: absolute; top: 10px; right: 10px; z-index: 1; flex-direction: column; gap: 4px; }
+  .star, .block { background: none; border: none; cursor: pointer; padding: 2px; line-height: 1; color: var(--text-muted); }
+  .star { font-size: 18px; }
+  .block { opacity: .55; }
+  .block svg { display: block; width: 14px; height: 14px; }
+  .block:hover, .block:focus-visible { opacity: 1; color: var(--down); }
+  .unblock {
+    background: var(--surface-1); color: var(--text-secondary); border: 1px solid var(--border); border-radius: 6px;
+    padding: 2px 8px; font: inherit; font-size: 12px; cursor: pointer;
   }
+  .unblock:hover { color: var(--text-primary); border-color: var(--text-muted); }
+  .toast {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 20; max-width: calc(100vw - 32px);
+    display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 10px; font-size: 13px;
+    background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border); box-shadow: 0 6px 24px rgba(0,0,0,.18);
+  }
+  .toast span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .toast button { background: none; border: none; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; padding: 0; }
   .star:hover { color: var(--text-primary); }
   .star.on { color: #eda100; }
   .tile[draggable="true"] { cursor: grab; }
   .tile.dragging, .card.dragging { opacity: 0.35; }
   .card[draggable="true"] { cursor: grab; }
   h2 .hint { text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 12px; color: var(--text-muted); margin-left: 8px; }
-  .tile .star { position: absolute; top: 10px; right: 10px; z-index: 1; }
   .tile:hover, .card:hover { border-color: var(--text-muted); }
   .tile .label { color: var(--text-secondary); font-size: 12px; min-height: 2.8em; }
   .tile .big { font-size: 24px; font-weight: 650; margin-top: 6px; font-variant-numeric: tabular-nums; }
@@ -328,6 +343,35 @@ function toggleStar(ids) {
   saveStars();
   render();
 }
+// Blocked bets are hidden everywhere except the Blocked tab, keyed by event id like the stars.
+// A blocked bet keeps its star, so unblocking puts it back as it was.
+const BLOCK_KEY = "ai-odds-board:blocked", BLOCK_TAB = "blocked";
+const readBlocked = () => { try { return new Set(JSON.parse(localStorage.getItem(BLOCK_KEY) || "[]")); } catch { return new Set(); } };
+let blocked = readBlocked();
+function setBlocked(ids, on) {
+  blocked = readBlocked(); // another tab may have blocked something since
+  for (const id of ids) on ? blocked.add(id) : blocked.delete(id);
+  try { localStorage.setItem(BLOCK_KEY, JSON.stringify([...blocked])); } catch {}
+  render();
+}
+let toastTimer = 0;
+function hideToast() { clearTimeout(toastTimer); document.getElementById("toast").hidden = true; }
+function blockWithUndo(ids, title) {
+  setBlocked(ids, true);
+  document.getElementById("toastText").textContent = `Blocked “${title}”`;
+  document.getElementById("toastUndo").onclick = () => { setBlocked(ids, false); hideToast(); };
+  document.getElementById("toast").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(hideToast, 8000);
+}
+addEventListener("storage", ev => { if (ev.key === BLOCK_KEY) { blocked = readBlocked(); render(); } });
+const BLOCK_ICON = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M3.6 3.6l8.8 8.8"/></svg>`;
+// The buttons in a card's corner: star and block, or just Unblock on the Blocked tab.
+const cardActions = e => {
+  const ids = esc(JSON.stringify(idsOf(e)));
+  return `<div class="acts">${section === BLOCK_TAB ? `<button class="unblock" data-unblock="${ids}">Unblock</button>`
+    : `${starBtn(e)}<button class="block" data-block="${ids}" data-title="${esc(e.title)}" title="Block this bet" aria-label="Block this bet">${BLOCK_ICON}</button>`}</div>`;
+};
 const starBtn = e => {
   const on = isStarred(e);
   return `<button class="star ${on ? "on" : ""}" data-star="${esc(JSON.stringify(idsOf(e)))}" title="${on ? "Unstar" : "Star"} this bet" aria-label="${on ? "Unstar" : "Star"} this bet" aria-pressed="${on}">${on ? "★" : "☆"}</button>`;
@@ -987,7 +1031,7 @@ const VALS_TAB = "private-valuations";
 function renderValuations(matches) {
   const el = document.getElementById("vals");
   const byCompany = new Map();
-  for (const e of [...events].sort((a, b) => b.vol - a.vol)) {
+  for (const e of [...events].sort((a, b) => blocked.has(a.id) - blocked.has(b.id) || b.vol - a.vol)) {
     const v = valuations.get(e.id);
     if (v && !byCompany.has(v.company)) byCompany.set(v.company, { v, e });
   }
@@ -1002,17 +1046,19 @@ function renderValuations(matches) {
       <div class="big">${fmtVal(v.current, "money")}</div>
       <div class="chgs">${chgSpan(valChange(v, 30), "30d")}${chgSpan(valChange(v, 365), "1y")}</div>
       ${sparkline(v)}
-      ${e.headline.kind === "Best guess" ? `<div class="sub">Market's best guess${by ? ` by ${esc(by)}` : ""}: <b>${esc(e.headline.big)}</b></div>` : ""}
+      ${e.headline.kind === "Best guess" && !blocked.has(e.id) ? `<div class="sub">Market's best guess${by ? ` by ${esc(by)}` : ""}: <b>${esc(e.headline.big)}</b></div>` : ""}
     </div>`;
   }).join("")}</div>`;
 }
 
 function renderChips() {
   const el = document.getElementById("chips");
-  const nStar = board(events).filter(isStarred).length;
+  const nStar = board(events.filter(e => !blocked.has(e.id))).filter(isStarred).length;
+  const nBlocked = board(events.filter(e => blocked.has(e.id))).length;
   const opts = [
     { id: "all", name: "All" }, { id: "starred", name: `★ Starred${nStar ? ` (${nStar})` : ""}` },
     ...SECTIONS_SHOWN, { id: VALS_TAB, name: "Private valuations" }, { id: TECH_TAB, name: "Tech", cls: "sep" },
+    ...(blocked.size || section === BLOCK_TAB ? [{ id: BLOCK_TAB, name: `Blocked${nBlocked ? ` (${nBlocked})` : ""}` }] : []),
   ];
   // A remembered tab that no longer exists (e.g. the old Timeline tab) falls back to All.
   if (!opts.some(o => o.id === section)) section = "all";
@@ -1064,7 +1110,7 @@ function card(e) {
         <a href="${url}" target="_blank" rel="noopener" draggable="false">${esc(e.title)}</a>
         <div class="meta">${topBadge(e)}${fmtUSD(e.vol)} vol · ${fmtUSD(e.vol24)} 24h${e.end ? ` · ends ${new Date(e.end).toLocaleDateString()}` : ""}</div>
       </div>
-      ${starBtn(e)}
+      ${cardActions(e)}
     </div>
     ${valuations.has(e.id) ? (v => `<div class="now">Now: <b>${fmtVal(v.current, "money")}</b> <span class="chgs">${chgSpan(valChange(v, 30), "30d")}</span>${sparkline(v)}</div>`)(valuations.get(e.id)) : ""}
     ${e.markets.length > 1 ? `<div class="headline ${e.headline.kind === "Best guess" ? "est" : ""}"><span class="k">${e.headline.kind}</span> <b>${esc(e.headline.big)}</b>${awayText(e.headline)}${confBadge(e.headline.conf)}<div class="hsub">${esc(e.headline.sub)}</div></div>` : ""}
@@ -1080,7 +1126,7 @@ function tile(e, { rank, drag, plainDate, note } = {}) {
   return `
     <div class="tile" title="${esc(e.title)}" data-id="${esc(e.id)}" data-ids="${esc(JSON.stringify(idsOf(e)))}"${drag ? ` draggable="true"` : ""}>
       <a class="cover" href="${esc(e.url)}" target="_blank" rel="noopener" aria-label="${esc(e.title)}" draggable="false"></a>
-      ${starBtn(e)}
+      ${cardActions(e)}
       <div class="tile-head">${e.image ? `<img src="${esc(e.image)}" alt="" loading="lazy" draggable="false" onerror="this.remove()">` : ""}<div class="label">${topBadge(e)}${esc(e.title)}</div></div>
       <div class="kind ${e.headline.kind === "Best guess" ? "est" : ""}">${rank ? `<span class="rank">#${rank}</span> ` : ""}${e.headline.kind}</div>
       <div class="big">${esc(plainDate ? e.headline.big.replace(/^~/, "") : e.headline.big)}${awayText(e.headline)}</div>
@@ -1166,14 +1212,14 @@ function render() {
     document.getElementById("sections").innerHTML = "";
     return;
   }
-  const starView = section === "starred";
+  const starView = section === "starred", blockView = section === BLOCK_TAB;
   const ranked = rank !== "standard" && RANKS[rank];
   document.getElementById("tiles-title").hidden = document.getElementById("tiles").hidden = !!ranked;
-  const list = board(events.filter(e => source === "all" || e.source === source))
-    .filter(e => starView ? isStarred(e) : e.vol >= minVol && (!minImp || importance(e) >= minImp))
+  const list = board(events.filter(e => blocked.has(e.id) === blockView && (source === "all" || e.source === source)))
+    .filter(e => blockView || (starView ? isStarred(e) : e.vol >= minVol && (!minImp || importance(e) >= minImp)))
     .filter(e => matches(`${(e.parts || [e]).map(p => p.title).join(" ")} ${e.markets.map(m => m.label).join(" ")}`))
     // A search looks across every category, not just the selected one.
-    .filter(e => starView || q || (section === "all" ? e.topic !== "tech" : section === TECH_TAB ? e.topic === "tech" : e.sec === section))
+    .filter(e => starView || blockView || q || (section === "all" ? e.topic !== "tech" : section === TECH_TAB ? e.topic === "tech" : e.sec === section))
     .sort((a, b) => b.vol - a.vol);
   if (starView) {
     const order = [...starred];
@@ -1184,13 +1230,19 @@ function render() {
   // only match an outcome further down. Timeline keeps its date order.
   const onCard = e => terms.some(t => `${(e.parts || [e]).map(p => p.title).join(" ")} ${e.headline.big}`.toLowerCase().includes(t));
   const cardFirst = items => !q || starView || rank === "timeline" ? items : [...items.filter(onCard), ...items.filter(e => !onCard(e))];
+  if (blockView && !list.length) {
+    document.getElementById("tiles").innerHTML = "";
+    document.getElementById("tiles-title").hidden = document.getElementById("tiles").hidden = true;
+    document.getElementById("sections").innerHTML = `<div class="empty">${blocked.size && (q || source !== "all") ? "No blocked bets match." : "No blocked bets."}</div>`;
+    return;
+  }
   if (ranked) return renderRanked(list, starView, cardFirst);
 
   // Headline tiles: the top few by 24h volume, favouring release dates and IPOs.
   const weight = e => (e.vol24 + e.vol / 30) * (e.headline.kind === "Best guess" ? 4 : 1) * (e.sec === "releases" || e.sec === "ipo" || e.sec === "valuation" ? 2 : 1);
-  const tiles = starView ? list : cardFirst([...list].sort((a, b) => weight(b) - weight(a))).slice(0, 12);
+  const tiles = starView || blockView ? list : cardFirst([...list].sort((a, b) => weight(b) - weight(a))).slice(0, 12);
   document.getElementById("tiles-title").innerHTML = starView
-    ? `Starred bets${tiles.length > 1 ? `<span class="hint">drag to reorder</span>` : ""}` : "Best guesses";
+    ? `Starred bets${tiles.length > 1 ? `<span class="hint">drag to reorder</span>` : ""}` : blockView ? "Blocked bets" : "Best guesses";
   const empty = starView ? "No starred bets yet. Click ☆ on any bet to pin it here." : "No markets match.";
   document.getElementById("tiles").innerHTML = tiles.length ? tiles.map(e => tile(e, { drag: starView })).join("") : `<div class="empty">${empty}</div>`;
 
@@ -1264,6 +1316,9 @@ mainEl.addEventListener("dragend", () => {
 document.addEventListener("click", ev => {
   const b = ev.target.closest("[data-star]");
   if (b) { ev.preventDefault(); toggleStar(JSON.parse(b.dataset.star)); }
+  const block = ev.target.closest("[data-block]"), unblock = ev.target.closest("[data-unblock]");
+  if (block) blockWithUndo(JSON.parse(block.dataset.block), block.dataset.title);
+  if (unblock) { hideToast(); setBlocked(JSON.parse(unblock.dataset.unblock), false); }
 });
 document.getElementById("q").addEventListener("input", render);
 if (savedView.minVol != null && [...document.getElementById("minvol").options].some(o => o.value === savedView.minVol)) document.getElementById("minvol").value = savedView.minVol;
@@ -1297,7 +1352,7 @@ const currentSettings = () => ({
 });
 const sameSettings = (a, b) => SETTING_KEYS.every(k => (k === "combine" && (a[k] == null || b[k] == null)) || String(a[k] ?? SETTING_DEFAULTS[k] ?? "") === String(b[k] ?? SETTING_DEFAULTS[k] ?? ""));
 function describeSettings(s) {
-  const tabs = { all: "All", starred: "Starred", [VALS_TAB]: "Private valuations", [TECH_TAB]: "Tech" };
+  const tabs = { all: "All", starred: "Starred", [VALS_TAB]: "Private valuations", [TECH_TAB]: "Tech", [BLOCK_TAB]: "Blocked" };
   for (const x of SECTIONS) tabs[x.id] = x.name;
   const srcs = { all: "All sources", polymarket: "Polymarket", kalshi: "Kalshi" };
   const vol = [...document.getElementById("minvol").options].find(o => o.value === s.minVol)?.textContent || "";
@@ -1481,5 +1536,6 @@ addEventListener("storage", ev => {
 load();
 setInterval(load, REFRESH_MS);
 </script>
+<div class="toast" id="toast" role="status" hidden><span id="toastText"></span><button id="toastUndo">Undo</button></div>
 </body>
 </html>
