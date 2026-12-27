@@ -167,6 +167,17 @@
     padding: 2px 8px; font: inherit; font-size: 12px; cursor: pointer;
   }
   .unblock:hover { color: var(--text-primary); border-color: var(--text-muted); }
+  .block-menu {
+    position: fixed; z-index: 20; display: flex; flex-direction: column; padding: 4px; max-width: calc(100vw - 16px);
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.16);
+  }
+  .block-menu button { background: none; border: none; border-radius: 6px; padding: 7px 10px; text-align: left; font: inherit; font-size: 13px; color: var(--text-primary); cursor: pointer; }
+  .block-menu button:hover, .block-menu button:focus-visible { background: var(--surface-0); outline: none; }
+  .block-menu span, .chip.type span { color: var(--text-muted); font-variant-numeric: tabular-nums; margin-left: 2px; }
+  .types { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip.type { display: inline-flex; align-items: center; gap: 5px; }
+  .chip.type svg { width: 12px; height: 12px; }
+  .chip.type.on span { color: inherit; opacity: .65; }
   .toast {
     position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 20; max-width: calc(100vw - 32px);
     display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 10px; font-size: 13px;
@@ -281,6 +292,7 @@
 </header>
 <main>
   <div id="vals"></div>
+  <div id="types" hidden></div>
   <h2 id="tiles-title">Best guesses</h2>
   <div class="tiles" id="tiles" data-reorder></div>
   <div id="sections"></div>
@@ -316,6 +328,40 @@ const TECH_SECTIONS = [
 // Tab and Standard-view order (matching order is SECTIONS').
 const SECTIONS_SHOWN = ["releases", "ipo", "valuation", "bench", "policy", "other"].map(id => SECTIONS.find(s => s.id === id));
 const TECH_TAB = "tech";
+
+// Finer types than the tabs, for "block all of this type". First match on the title wins; a bet that
+// fits none has no type and can only be blocked by itself. `sec` limits a type to bets in that tab.
+const MODEL_NAMES = /\b(gemini|gpt|chatgpt|claude|grok|kimi|qwen|deepseek|mistral|muse|fable|mythos|opus|sonnet|haiku|sol|astra|terra|luna|llama|glm|hy\d|lyria|mai|models?|"model \d+")\b/i;
+const TYPES = [
+  { id: "gpu-rent", name: "GPU rental prices", re: /rental price/i },
+  { id: "outages", name: "Outages", re: /outage|go down on|critical (\w+ )?incident|service disrupted/i },
+  { id: "dc-bans", name: "Data center moratoriums", re: /moratorium|limit new data centers|pause .*data center/i },
+  { id: "dc-count", name: "Data center counts", re: /number of .*data centers|data center (capacity|construction|potable)/i },
+  { id: "usage", name: "OpenRouter & Vercel usage", re: /openrouter|\(vercel\)/i },
+  { id: "downloads", name: "App downloads", re: /app downloads? /i },
+  { id: "crypto", name: "Encryption breaking", re: /broken by|\brsa-\d|post-quantum|encryption warning|factoring algorithm|\bcirg\b/i },
+  { id: "math", name: "Math problems", re: /math problem|millennium|navier|riemann|p vs|time hypothesis|\bimo\b/i },
+  { id: "prices", name: "AI prices & plans", re: /token price|price increase|cost of chatgpt|free plan/i },
+  { id: "jobs", name: "Layoffs & job cuts", re: /job cuts|layoffs|headcount/i },
+  { id: "launches", name: "SpaceX launches", re: /spacex .*launch|starships? .*dock/i },
+  { id: "ipo", name: "IPOs", re: /\bipos?\b|public ticker|which exchange|openai public\?/i },
+  { id: "earnings", name: "Earnings & company figures", re: /\brevenue\b|gross margin|\beps\b|capex|\+ customers|performance obligations|cash flow|nameplate|deliveries/i },
+  { id: "caps", name: "Valuations & market caps", re: /valuation|market cap|largest (private )?company|above \$\d+t/i },
+  { id: "scores", name: "Benchmark & arena scores", re: /debut|arena (score|index)|chatbot arena|last exam|hle-|reach \d+%|capability score|capabilities index|highest .*score|epoch|first to reach/i, not: /highest arena score/i },
+  { id: "rankings", name: "Best AI rankings", re: /\bbest\b.*\b(ai|llm|model|lab)|#\d (ai|model|on)|(model|be) #1|top[ -](ranked|ai|coding|math|chinese|_+)|index top|pareto|highest arena score/i, not: /reason for/i },
+  { id: "agi", name: "AGI & self-improvement", re: /\bagi\b|achieved ssi|self-improvement/i },
+  { id: "people", name: "Executives & personal news", re: /\bout as\b|resign|\bleave\b|divorce|affairs|replaced as|arrested|will be out\b|\bjoin (an|anthropic|openai|spacex)\b|return to openai|ask .* back/i },
+  { id: "trouble", name: "Bankruptcies & downgrades", re: /bankrupt|companies default|downgrade|wind-down/i },
+  { id: "deals", name: "Acquisitions", re: /acqui|merge/i },
+  { id: "waymo", name: "Waymo & robotaxis", re: /waymo|robotaxi/i },
+  { id: "drugs", name: "AI drugs", re: /\bfda\b|cancer/i },
+  { id: "courts", name: "Lawsuits & charges", re: /\bsues?\b|\bsued\b|lawsuit|charge[ds]|\bfines?\b|supreme court|\bscotus\b|win its case|penalty|testif|investigation|subpoena|tort claim/i },
+  { id: "china", name: "China, chips & exports", sec: "policy", re: /chin(a|ese)|entity list|export|taiwan/i },
+  { id: "laws", name: "Laws & regulation", sec: "policy", re: /./ },
+  { id: "models", name: "Model releases", re: /releas|made available/i, and: MODEL_NAMES, not: /neuralese|voice|video game|agent|series/i },
+  { id: "products", name: "Product launches", re: /releas|launch|delivered by|open orders|device/i, not: /launch in|neuralese|approval|series/i },
+];
+const typeOf = e => TYPES.find(t => (!t.sec || t.sec === e.sec) && t.re.test(e.title) && (!t.and || t.and.test(e.title)) && !(t.not && t.not.test(e.title)))?.id ?? null;
 const AI_WORDS = /\b(ai|a\.i\.|agi|openai|anthropic|claude|fable|opus|sonnet|haiku|gpt|chatgpt|gemini|deepmind|grok|xai|llama|meta ai|deepseek|qwen|mistral|nvidia|data centers?|chatbots?|llms?|models?|robots?|robotics|humanoids?|optimus|self-driving|robotaxis?|waymo|gpus?|[abh]\d00|superintelligence|databricks|perplexity|lambda|anysphere|cursor|cohere|scale ai|cerebras|coreweave|groq|thinking machines|safe superintelligence|ssi|moonshot|kimi|minimax|z\.ai|figure ai)\b/i;
 
 let events = [];
@@ -346,31 +392,74 @@ function toggleStar(ids) {
 // Blocked bets are hidden everywhere except the Blocked tab, keyed by event id like the stars.
 // A blocked bet keeps its star, so unblocking puts it back as it was.
 const BLOCK_KEY = "ai-odds-board:blocked", BLOCK_TAB = "blocked";
-const readBlocked = () => { try { return new Set(JSON.parse(localStorage.getItem(BLOCK_KEY) || "[]")); } catch { return new Set(); } };
-let blocked = readBlocked();
-function setBlocked(ids, on) {
-  blocked = readBlocked(); // another tab may have blocked something since
-  for (const id of ids) on ? blocked.add(id) : blocked.delete(id);
-  try { localStorage.setItem(BLOCK_KEY, JSON.stringify([...blocked])); } catch {}
-  render();
+const BLOCK_TYPES_KEY = "ai-odds-board:blocked-types"; // ids from TYPES
+const readSet = key => { try { return new Set(JSON.parse(localStorage.getItem(key) || "[]")); } catch { return new Set(); } };
+let blocked = readSet(BLOCK_KEY), blockedTypes = readSet(BLOCK_TYPES_KEY);
+function changeSet(key, ids, on) {
+  const set = readSet(key); // another tab may have blocked something since
+  for (const id of ids) on ? set.add(id) : set.delete(id);
+  try { localStorage.setItem(key, JSON.stringify([...set])); } catch {}
+  return set;
 }
+function setBlocked(ids, on) { blocked = changeSet(BLOCK_KEY, ids, on); render(); }
+function setTypeBlocked(type, on) { blockedTypes = changeSet(BLOCK_TYPES_KEY, [type], on); render(); }
+// A blocked type hides whole cards, except starred ones: starring a bet says it's wanted.
+const typeHidden = e => blockedTypes.has(e.type) && !isStarred(e);
+const typeName = id => TYPES.find(t => t.id === id)?.name;
 let toastTimer = 0;
 function hideToast() { clearTimeout(toastTimer); document.getElementById("toast").hidden = true; }
-function blockWithUndo(ids, title) {
-  setBlocked(ids, true);
-  document.getElementById("toastText").textContent = `Blocked “${title}”`;
-  document.getElementById("toastUndo").onclick = () => { setBlocked(ids, false); hideToast(); };
+function showUndo(text, undo) {
+  document.getElementById("toastText").textContent = text;
+  document.getElementById("toastUndo").onclick = () => { undo(); hideToast(); };
   document.getElementById("toast").hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(hideToast, 8000);
 }
-addEventListener("storage", ev => { if (ev.key === BLOCK_KEY) { blocked = readBlocked(); render(); } });
+function blockBet(ids, title) {
+  setBlocked(ids, true);
+  showUndo(`Blocked “${title}”`, () => setBlocked(ids, false));
+}
+function blockType(type) {
+  setTypeBlocked(type, true);
+  showUndo(`Blocked all ${typeName(type)}`, () => setTypeBlocked(type, false));
+}
+addEventListener("storage", ev => {
+  if (ev.key !== BLOCK_KEY && ev.key !== BLOCK_TYPES_KEY) return;
+  blocked = readSet(BLOCK_KEY); blockedTypes = readSet(BLOCK_TYPES_KEY);
+  render();
+});
+// How many cards each type would hide.
+function typeCounts() {
+  const n = new Map();
+  for (const e of board(events.filter(e => !blocked.has(e.id)))) if (e.type && !isStarred(e)) n.set(e.type, (n.get(e.type) || 0) + 1);
+  return n;
+}
+let menuScroll = 0;
+// ⊘ asks whether to block the one bet or its whole type; a bet without a type is blocked straight away.
+function openBlockMenu(btn) {
+  const ids = JSON.parse(btn.dataset.block), { title, type } = btn.dataset, menu = document.getElementById("blockMenu");
+  if (!type) return blockBet(ids, title);
+  menu.innerHTML = `<button data-one>Block this bet</button><button data-all>Block all ${esc(typeName(type))} <span>${typeCounts().get(type) || 0}</span></button>`;
+  menu.querySelector("[data-one]").onclick = () => { closeBlockMenu(); blockBet(ids, title); };
+  menu.querySelector("[data-all]").onclick = () => { closeBlockMenu(); blockType(type); };
+  menu.hidden = false;
+  menuScroll = scrollY;
+  const b = btn.getBoundingClientRect(), m = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(b.right - m.width, innerWidth - m.width - 8))}px`;
+  menu.style.top = `${b.bottom + 4 + m.height > innerHeight ? b.top - m.height - 4 : b.bottom + 4}px`;
+  menu.querySelector("button").focus({ preventScroll: true });
+}
+function closeBlockMenu() { document.getElementById("blockMenu").hidden = true; }
+// Scrolling away closes it; a small shift, as when a picture loads, doesn't.
+addEventListener("scroll", () => { if (Math.abs(scrollY - menuScroll) > 20) closeBlockMenu(); }, { passive: true });
+addEventListener("resize", closeBlockMenu);
+document.addEventListener("keydown", ev => { if (ev.key === "Escape") closeBlockMenu(); });
 const BLOCK_ICON = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M3.6 3.6l8.8 8.8"/></svg>`;
 // The buttons in a card's corner: star and block, or just Unblock on the Blocked tab.
 const cardActions = e => {
   const ids = esc(JSON.stringify(idsOf(e)));
   return `<div class="acts">${section === BLOCK_TAB ? `<button class="unblock" data-unblock="${ids}">Unblock</button>`
-    : `${starBtn(e)}<button class="block" data-block="${ids}" data-title="${esc(e.title)}" title="Block this bet" aria-label="Block this bet">${BLOCK_ICON}</button>`}</div>`;
+    : `${starBtn(e)}<button class="block" data-block="${ids}" data-title="${esc(e.title)}" data-type="${e.type || ""}" title="Block" aria-label="Block this bet${e.type ? " or its type" : ""}">${BLOCK_ICON}</button>`}</div>`;
 };
 const starBtn = e => {
   const on = isStarred(e);
@@ -975,6 +1064,7 @@ async function load() {
       .filter(e => !e.closed && e.active !== false && !AI_WORDS.test(e.title) && TECH_WORDS.test(e.title) && !TECH_SKIP.test(e.title))
       .forEach(e => add(e, "tech"));
     events = [...seen.values()];
+    for (const e of events) e.type = typeOf(e);
     const nKalshi = events.filter(e => e.source === "kalshi").length, nTech = events.filter(e => e.topic === "tech").length;
     const at = new Date(poly.updated * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     // Time first, so a trimmed status still says when it last refreshed.
@@ -1054,11 +1144,11 @@ function renderValuations(matches) {
 function renderChips() {
   const el = document.getElementById("chips");
   const nStar = board(events.filter(e => !blocked.has(e.id))).filter(isStarred).length;
-  const nBlocked = board(events.filter(e => blocked.has(e.id))).length;
+  const nBlocked = blockedTypes.size + board(events.filter(e => blocked.has(e.id))).filter(e => !typeHidden(e)).length;
   const opts = [
     { id: "all", name: "All" }, { id: "starred", name: `★ Starred${nStar ? ` (${nStar})` : ""}` },
     ...SECTIONS_SHOWN, { id: VALS_TAB, name: "Private valuations" }, { id: TECH_TAB, name: "Tech", cls: "sep" },
-    ...(blocked.size || section === BLOCK_TAB ? [{ id: BLOCK_TAB, name: `Blocked${nBlocked ? ` (${nBlocked})` : ""}` }] : []),
+    { id: BLOCK_TAB, name: `Blocked${nBlocked ? ` (${nBlocked})` : ""}` },
   ];
   // A remembered tab that no longer exists (e.g. the old Timeline tab) falls back to All.
   if (!opts.some(o => o.id === section)) section = "all";
@@ -1194,6 +1284,19 @@ function renderRanked(list, starView, cardFirst) {
   el.innerHTML = heading + `<div class="tiles">${items.map((e, i) => tile(e, { rank: i + 1, note: r.note?.(e) })).join("")}</div>`;
 }
 
+// The Blocked tab opens with every type as a switch, blocked ones filled in.
+function renderTypes(show) {
+  const el = document.getElementById("types");
+  el.hidden = !show;
+  if (!show) return;
+  const n = typeCounts();
+  el.innerHTML = `<h2>Types <span class="hint">click to block or unblock; starred bets always stay</span></h2><div class="types">${
+    TYPES.filter(t => n.get(t.id) || blockedTypes.has(t.id)).map(t => {
+      const on = blockedTypes.has(t.id);
+      return `<button class="chip type ${on ? "on" : ""}" data-toggle-type="${t.id}" aria-pressed="${on}" title="${on ? "Unblock" : "Block"} all ${esc(t.name)}">${on ? BLOCK_ICON : ""}${esc(t.name)} <span>${n.get(t.id) || 0}</span></button>`;
+    }).join("")}</div>`;
+}
+
 function render() {
   // A background refresh mid-drag would yank the tiles out from under the pointer.
   if (dragId) { renderPending = true; return; }
@@ -1208,14 +1311,17 @@ function render() {
   const valsView = section === VALS_TAB;
   document.getElementById("ranks").hidden = valsView;
   if (valsView) {
+    renderTypes(false);
     document.getElementById("tiles-title").hidden = document.getElementById("tiles").hidden = true;
     document.getElementById("sections").innerHTML = "";
     return;
   }
   const starView = section === "starred", blockView = section === BLOCK_TAB;
   const ranked = rank !== "standard" && RANKS[rank];
+  renderTypes(blockView);
   document.getElementById("tiles-title").hidden = document.getElementById("tiles").hidden = !!ranked;
   const list = board(events.filter(e => blocked.has(e.id) === blockView && (source === "all" || e.source === source)))
+    .filter(e => !typeHidden(e))
     .filter(e => blockView || (starView ? isStarred(e) : e.vol >= minVol && (!minImp || importance(e) >= minImp)))
     .filter(e => matches(`${(e.parts || [e]).map(p => p.title).join(" ")} ${e.markets.map(m => m.label).join(" ")}`))
     // A search looks across every category, not just the selected one.
@@ -1233,7 +1339,7 @@ function render() {
   if (blockView && !list.length) {
     document.getElementById("tiles").innerHTML = "";
     document.getElementById("tiles-title").hidden = document.getElementById("tiles").hidden = true;
-    document.getElementById("sections").innerHTML = `<div class="empty">${blocked.size && (q || source !== "all") ? "No blocked bets match." : "No blocked bets."}</div>`;
+    document.getElementById("sections").innerHTML = `<div class="empty">${blocked.size && (q || source !== "all") ? "No blocked bets match." : "No single bets blocked. Click ⊘ on any bet to block it or its type."}</div>`;
     return;
   }
   if (ranked) return renderRanked(list, starView, cardFirst);
@@ -1317,7 +1423,10 @@ document.addEventListener("click", ev => {
   const b = ev.target.closest("[data-star]");
   if (b) { ev.preventDefault(); toggleStar(JSON.parse(b.dataset.star)); }
   const block = ev.target.closest("[data-block]"), unblock = ev.target.closest("[data-unblock]");
-  if (block) blockWithUndo(JSON.parse(block.dataset.block), block.dataset.title);
+  if (block) openBlockMenu(block);
+  else if (!ev.target.closest("#blockMenu")) closeBlockMenu();
+  const type = ev.target.closest("[data-toggle-type]")?.dataset.toggleType;
+  if (type) { hideToast(); setTypeBlocked(type, !blockedTypes.has(type)); }
   if (unblock) { hideToast(); setBlocked(JSON.parse(unblock.dataset.unblock), false); }
 });
 document.getElementById("q").addEventListener("input", render);
@@ -1536,6 +1645,7 @@ addEventListener("storage", ev => {
 load();
 setInterval(load, REFRESH_MS);
 </script>
+<div class="block-menu" id="blockMenu" hidden></div>
 <div class="toast" id="toast" role="status" hidden><span id="toastText"></span><button id="toastUndo">Undo</button></div>
 </body>
 </html>
