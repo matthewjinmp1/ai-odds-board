@@ -389,10 +389,12 @@ function numTok(t) {
 }
 const tokVal = t => t.n * (MULT[t.suf] || 1);
 
-// "↑$2.0T", "1480+", "<500B", "$1.25–$1.5T", "60%+", "3" → { x } or { lo, hi }, plus dir and unit.
+// "↑$2.0T", "1480+", "<500B", "Above $2.70", "Below 3.5%", "$1.25–$1.5T", "60%+", "3" → { x } or { lo, hi }, plus dir and unit.
 function parseNumLabel(label) {
   let s = label.replace(/,/g, "").trim(), dir = null;
   if (/^[↑↓]/.test(s)) { dir = s[0] === "↑" ? "up" : "down"; s = s.slice(1).trim(); }
+  const word = s.match(/^(?:(above|over|more than|greater than|at least)|below|under|less than|at most)\s+(?=[$\d])/i);
+  if (word) { dir = word[1] ? "up" : "down"; s = (word[1] ? ">" : "<") + s.slice(word[0].length); }
   if (!/\d/.test(s) || /[^\d.$<>+\-–—\skmbt%]/i.test(s)) return null;
   const unit = s.includes("%") ? "pct" : /\$|\d\s*[kmbt]/i.test(s) ? "money" : "num";
   let r = null;
@@ -631,6 +633,9 @@ function numThresholds(real, title) {
   } else return null;
   const opts = { log: unit === "money" };
   const med = quantile(pts, 0.5, opts);
+  // Even the nearest level is unlikely: a low guessed above it could be higher than today's value, so show its odds.
+  if (label === "implied low" && (med.extrap || med.bound) && med.x >= pts.at(-1).x)
+    return { big: `${pct(pts.at(-1).y)} below ${f(pts.at(-1).x)}`, sub: "chance it gets to the nearest listed level", kind: "Odds" };
   const note = med.extrap ? `${label}, extrapolated past the listed levels` : `${label} (median)`;
   const conf = {
     coverage: coverageOf(med), n: pts.length, consistency: consistencyOf(pts),
