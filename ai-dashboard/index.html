@@ -161,6 +161,8 @@
   .star { font-size: 18px; }
   .block { opacity: .55; }
   .block svg { display: block; width: 14px; height: 14px; }
+  .block.on { opacity: 1; color: var(--down); }
+  .tile.faded > :not(.acts, .cover), .card.faded > :not(.card-head), .card.faded .card-head > :not(.acts) { opacity: .4; }
   .block:hover, .block:focus-visible { opacity: 1; color: var(--down); }
   .unblock {
     background: var(--surface-1); color: var(--text-secondary); border: 1px solid var(--border); border-radius: 6px;
@@ -174,6 +176,7 @@
   .block-menu button { background: none; border: none; border-radius: 6px; padding: 7px 10px; text-align: left; font: inherit; font-size: 13px; color: var(--text-primary); cursor: pointer; }
   .block-menu button:hover, .block-menu button:focus-visible { background: var(--surface-0); outline: none; }
   .block-menu span, .chip.type span { color: var(--text-muted); font-variant-numeric: tabular-nums; margin-left: 2px; }
+  .block-menu .tip { padding: 2px 10px 6px; font-size: 12px; color: var(--text-muted); }
   .types { display: flex; flex-wrap: wrap; gap: 6px; }
   .chip.type { display: inline-flex; align-items: center; gap: 5px; }
   .chip.type svg { width: 12px; height: 12px; }
@@ -405,6 +408,16 @@ function setBlocked(ids, on) { blocked = changeSet(BLOCK_KEY, ids, on); render()
 function setTypeBlocked(type, on) { blockedTypes = changeSet(BLOCK_TYPES_KEY, [type], on); render(); }
 // A blocked type hides whole cards, except starred ones: starring a bet says it's wanted.
 const typeHidden = e => blockedTypes.has(e.type) && !isStarred(e);
+// "Show blocked" puts blocked cards back in the lists, faded, without unblocking them.
+const SHOW_BLOCKED_KEY = "ai-odds-board:show-blocked";
+let showBlocked = false;
+try { showBlocked = localStorage.getItem(SHOW_BLOCKED_KEY) === "1"; } catch {}
+function setShowBlocked(on) {
+  showBlocked = on;
+  try { localStorage.setItem(SHOW_BLOCKED_KEY, on ? "1" : "0"); } catch {}
+}
+const betBlocked = e => idsOf(e).every(id => blocked.has(id));
+const isFaded = e => section !== BLOCK_TAB && (betBlocked(e) || typeHidden(e));
 const typeName = id => TYPES.find(t => t.id === id)?.name;
 let toastTimer = 0;
 function hideToast() { clearTimeout(toastTimer); document.getElementById("toast").hidden = true; }
@@ -438,10 +451,15 @@ let menuScroll = 0;
 // ⊘ asks whether to block the one bet or its whole type; a bet without a type is blocked straight away.
 function openBlockMenu(btn) {
   const ids = JSON.parse(btn.dataset.block), { title, type } = btn.dataset, menu = document.getElementById("blockMenu");
-  if (!type) return blockBet(ids, title);
-  menu.innerHTML = `<button data-one>Block this bet</button><button data-all>Block all ${esc(typeName(type))} <span>${typeCounts().get(type) || 0}</span></button>`;
-  menu.querySelector("[data-one]").onclick = () => { closeBlockMenu(); blockBet(ids, title); };
-  menu.querySelector("[data-all]").onclick = () => { closeBlockMenu(); blockType(type); };
+  const oneOn = ids.every(id => blocked.has(id)), allOn = blockedTypes.has(type);
+  const one = () => { closeBlockMenu(); if (oneOn) { hideToast(); setBlocked(ids, false); } else blockBet(ids, title); };
+  const all = () => { closeBlockMenu(); if (allOn) { hideToast(); setTypeBlocked(type, false); } else blockType(type); };
+  if (!type) return one();
+  // While its type hides it, (un)blocking the single bet would change nothing, so only the type is offered.
+  const byType = allOn && !ids.some(id => starred.has(id));
+  menu.innerHTML = `${byType ? "" : `<button data-one>${oneOn ? "Unblock" : "Block"} this bet</button>`}<button data-all>${allOn ? "Unblock" : "Block"} all ${esc(typeName(type))} <span>${typeCounts().get(type) || 0}</span></button>${byType && !oneOn ? `<div class="tip">Star it to keep just this one</div>` : ""}`;
+  if (!byType) menu.querySelector("[data-one]").onclick = one;
+  menu.querySelector("[data-all]").onclick = all;
   menu.hidden = false;
   menuScroll = scrollY;
   const b = btn.getBoundingClientRect(), m = menu.getBoundingClientRect();
@@ -459,7 +477,7 @@ const BLOCK_ICON = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" s
 const cardActions = e => {
   const ids = esc(JSON.stringify(idsOf(e)));
   return `<div class="acts">${section === BLOCK_TAB ? `<button class="unblock" data-unblock="${ids}">Unblock</button>`
-    : `${starBtn(e)}<button class="block" data-block="${ids}" data-title="${esc(e.title)}" data-type="${e.type || ""}" title="Block" aria-label="Block this bet${e.type ? " or its type" : ""}">${BLOCK_ICON}</button>`}</div>`;
+    : `${starBtn(e)}<button class="block ${isFaded(e) ? "on" : ""}" data-block="${ids}" data-title="${esc(e.title)}" data-type="${e.type || ""}" title="${isFaded(e) ? "Blocked: click to unblock" : "Block"}" aria-label="${isFaded(e) ? "Unblock" : "Block"} this bet${e.type ? " or its type" : ""}">${BLOCK_ICON}</button>`}</div>`;
 };
 const starBtn = e => {
   const on = isStarred(e);
@@ -1143,7 +1161,7 @@ function renderValuations(matches) {
 
 function renderChips() {
   const el = document.getElementById("chips");
-  const nStar = board(events.filter(e => !blocked.has(e.id))).filter(isStarred).length;
+  const nStar = board(events.filter(e => showBlocked || !blocked.has(e.id))).filter(isStarred).length;
   const nBlocked = blockedTypes.size + board(events.filter(e => blocked.has(e.id))).filter(e => !typeHidden(e)).length;
   const opts = [
     { id: "all", name: "All" }, { id: "starred", name: `★ Starred${nStar ? ` (${nStar})` : ""}` },
@@ -1159,13 +1177,16 @@ function renderChips() {
   const ranks = [["standard", "Standard"], ["importance", "Importance"], ["confidence", "Confidence"], ["timeline", "Timeline"], ["volume", "Volume"]];
   const rk = document.getElementById("ranks");
   rk.innerHTML = `<span class="subtabs-label">Rank by</span>` + ranks.map(([id, name]) => `<button role="tab" aria-selected="${id === rank}" data-rank="${id}">${name}</button>`).join("")
-    + `<button class="combine" id="combineBtn" aria-pressed="${combine}" title="Merge bets on the same event into one card, such as released by, released on and Kalshi's version, with one best guess"><span class="box">${combine ? "✓" : ""}</span>Combined</button>`;
+    + `<button class="combine" id="combineBtn" aria-pressed="${combine}" title="Merge bets on the same event into one card, such as released by, released on and Kalshi's version, with one best guess"><span class="box">${combine ? "✓" : ""}</span>Combined</button>`
+    + (section === BLOCK_TAB ? "" : `<button class="combine" id="showBlockedBtn" aria-pressed="${showBlocked}" title="Show blocked bets in the lists, faded, without unblocking them"><span class="box">${showBlocked ? "✓" : ""}</span>Show blocked</button>`);
   rk.querySelectorAll("[data-rank]").forEach(b => b.onclick = () => {
     rank = b.dataset.rank;
     try { localStorage.setItem(RANK_KEY, rank); } catch {}
     render();
   });
   document.getElementById("combineBtn").onclick = () => setCombine(!combine);
+  const sb = document.getElementById("showBlockedBtn");
+  if (sb) sb.onclick = () => { setShowBlocked(!showBlocked); render(); };
   renderSavedButton();
 }
 
@@ -1193,7 +1214,7 @@ function card(e) {
   const url = e.url;
   const rows = e.markets.map(row);
   const drag = section === "starred";
-  return `<article class="card" data-id="${esc(e.id)}" data-ids="${esc(JSON.stringify(idsOf(e)))}"${drag ? ` draggable="true"` : ""}>
+  return `<article class="card${isFaded(e) ? " faded" : ""}" data-id="${esc(e.id)}" data-ids="${esc(JSON.stringify(idsOf(e)))}"${drag ? ` draggable="true"` : ""}>
     <div class="card-head">
       ${e.image ? `<img src="${esc(e.image)}" alt="" loading="lazy" draggable="false" onerror="this.remove()">` : ""}
       <div>
@@ -1214,7 +1235,7 @@ let dragId = null, renderPending = false;
 // `plainDate` drops the "~" from estimated dates (timeline); `note` adds a line (e.g. volume).
 function tile(e, { rank, drag, plainDate, note } = {}) {
   return `
-    <div class="tile" title="${esc(e.title)}" data-id="${esc(e.id)}" data-ids="${esc(JSON.stringify(idsOf(e)))}"${drag ? ` draggable="true"` : ""}>
+    <div class="tile${isFaded(e) ? " faded" : ""}" title="${esc(e.title)}" data-id="${esc(e.id)}" data-ids="${esc(JSON.stringify(idsOf(e)))}"${drag ? ` draggable="true"` : ""}>
       <a class="cover" href="${esc(e.url)}" target="_blank" rel="noopener" aria-label="${esc(e.title)}" draggable="false"></a>
       ${cardActions(e)}
       <div class="tile-head">${e.image ? `<img src="${esc(e.image)}" alt="" loading="lazy" draggable="false" onerror="this.remove()">` : ""}<div class="label">${topBadge(e)}${esc(e.title)}</div></div>
@@ -1320,8 +1341,8 @@ function render() {
   const ranked = rank !== "standard" && RANKS[rank];
   renderTypes(blockView);
   document.getElementById("tiles-title").hidden = document.getElementById("tiles").hidden = !!ranked;
-  const list = board(events.filter(e => blocked.has(e.id) === blockView && (source === "all" || e.source === source)))
-    .filter(e => !typeHidden(e))
+  const list = board(events.filter(e => (blockView ? blocked.has(e.id) : showBlocked || !blocked.has(e.id)) && (source === "all" || e.source === source)))
+    .filter(e => (showBlocked && !blockView) || !typeHidden(e))
     .filter(e => blockView || (starView ? isStarred(e) : e.vol >= minVol && (!minImp || importance(e) >= minImp)))
     .filter(e => matches(`${(e.parts || [e]).map(p => p.title).join(" ")} ${e.markets.map(m => m.label).join(" ")}`))
     // A search looks across every category, not just the selected one.
@@ -1447,14 +1468,14 @@ if (rank !== "standard" && !RANKS[rank]) rank = "standard";
 // Named sets of tab, source, minimum volume and importance, ranking and search, kept in localStorage (and so
 // synced to the server by /ui-prefs.js). Saving under an existing name replaces that set.
 const SAVED_KEY = "ai-odds-board:saved-settings";
-const SETTING_KEYS = ["section", "source", "minVol", "minImp", "rank", "q", "combine"];
+const SETTING_KEYS = ["section", "source", "minVol", "minImp", "rank", "q", "combine", "showBlocked"];
 // Sets saved before a setting existed get its default.
-const SETTING_DEFAULTS = { minImp: "0" };
+const SETTING_DEFAULTS = { minImp: "0", showBlocked: "0" };
 let savedSets = [];
 try { savedSets = (JSON.parse(localStorage.getItem(SAVED_KEY)) || []).filter(p => p && p.name && p.s); } catch {}
 const storeSavedSets = () => { try { localStorage.setItem(SAVED_KEY, JSON.stringify(savedSets)); } catch {} };
 const currentSettings = () => ({
-  section, source, rank, combine: combine ? "1" : "0",
+  section, source, rank, combine: combine ? "1" : "0", showBlocked: showBlocked ? "1" : "0",
   minVol: document.getElementById("minvol").value,
   minImp: document.getElementById("minimp").value,
   q: document.getElementById("q").value.trim(),
@@ -1469,6 +1490,7 @@ function describeSettings(s) {
   const imp = Number(s.minImp) ? `Importance ${s.minImp}+` : "";
   const parts = [tabs[s.section] || s.section, srcs[s.source], vol, imp, rankName && `by ${rankName}`];
   if (s.combine === "1") parts.push("Combined");
+  if (s.showBlocked === "1") parts.push("Blocked shown");
   if (s.q) parts.push(`“${s.q}”`);
   return parts.filter(Boolean).join(" · ");
 }
@@ -1488,6 +1510,7 @@ function applySettings(s) {
     combine = s.combine === "1";
     try { localStorage.setItem(COMBINE_KEY, s.combine); } catch {}
   }
+  setShowBlocked((s.showBlocked ?? SETTING_DEFAULTS.showBlocked) === "1");
   document.getElementById("q").value = s.q || "";
   saveView();
   render();
