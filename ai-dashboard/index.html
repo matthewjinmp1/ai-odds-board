@@ -866,6 +866,9 @@ function estimateRaw(markets, negRisk, title) {
   return null;
 }
 
+// Card pictures come from the app's own copies; the originals are slow to arrive.
+const picture = u => u ? `/api/image?u=${encodeURIComponent(u)}` : u;
+
 function prepare(e, topic = "ai", sec = null) {
   const markets = (e.markets || [])
     .filter(m => !m.closed && m.active !== false)
@@ -896,7 +899,7 @@ function prepare(e, topic = "ai", sec = null) {
 
   const text = `${e.title} ${e.slug}`;
   return {
-    id: e.id, title: e.title, slug: e.slug, image: e.icon || e.image,
+    id: e.id, title: e.title, slug: e.slug, image: picture(e.icon || e.image),
     source: e.source || "polymarket", url: e.url || `https://polymarket.com/event/${e.slug}`,
     vol: Number(e.volume) || 0, vol24: Number(e.volume24hr) || 0,
     end: e.endDate, markets, negRisk, sec: sec || (topic === "tech" ? TECH_SECTIONS : SECTIONS).find(s => s.re.test(text)).id, topic, headline,
@@ -1099,9 +1102,10 @@ async function load() {
 // Polymarket's "valuation hit" event pages. Without that server this quietly does nothing.
 async function loadValuations() {
   const targets = events.filter(e => /valuation/i.test(e.title) && /\bhit\b/i.test(e.title));
-  await Promise.all(targets.map(async e => {
+  // Three at a time and low priority: a browser holds pictures back while more pressing requests are open.
+  const one = async e => {
     try {
-      const r = await fetch(`/api/valuation?slug=${encodeURIComponent(e.slug)}`);
+      const r = await fetch(`/api/valuation?slug=${encodeURIComponent(e.slug)}`, { priority: "low" });
       if (!r.ok) return;
       const v = await r.json();
       if (!v || !v.current) return;
@@ -1111,7 +1115,8 @@ async function loadValuations() {
       const est = estimate([...e.markets.map(m => ({ ...m })), anchor], false, e.title);
       if (est) e.headline = { ...est, kind: "Best guess" };
     } catch {}
-  }));
+  };
+  await Promise.all([0, 1, 2].map(async () => { while (targets.length) await one(targets.shift()); }));
   if (valuations.size) render();
 }
 

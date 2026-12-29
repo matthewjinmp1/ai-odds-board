@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Serve the AI Odds Board on http://localhost:3003.
 
-Static files come from ai-dashboard/. Two extra endpoints:
+Static files come from ai-dashboard/. Extra endpoints:
 
 - /api/valuation?slug=<event-slug> fills a gap in Polymarket's public API: the current
   private-market valuation (Nasdaq Private Market data) that Polymarket shows on "valuation
   hit" event pages. It is only embedded in the page HTML, so we fetch the page and pull it out.
+- /api/image?u=<picture address> serves a card's picture from data/images/, where a background thread
+  keeps a copy of each one (the originals take about two seconds each, on every visit).
 - /api/kalshi returns Kalshi's open AI markets, reshaped like Polymarket events so the board
   treats both the same. Kalshi's public API doesn't allow browser requests (no CORS) and needs
   one call per series, so a background thread gathers them every 10 minutes.
@@ -13,8 +15,10 @@ Static files come from ai-dashboard/. Two extra endpoints:
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import re
+import subprocess
 import threading
 import time
 import urllib.error
@@ -39,6 +43,7 @@ SLUG_RE = re.compile(r"^[a-z0-9-]{1,200}$")
 
 _cache: dict[str, tuple[float, dict | None]] = {}
 _lock = threading.Lock()
+_refreshing: set[str] = set()
 
 
 def fetch_valuation(slug: str) -> dict | None:
@@ -77,8 +82,19 @@ def get_valuation(slug: str) -> dict | None:
     now = time.time()
     with _lock:
         hit = _cache.get(slug)
-    if hit and now - hit[0] < (CACHE_SECONDS if hit[1] else EMPTY_SECONDS):
-        return hit[1]
+        if hit and now - hit[0] < (CACHE_SECONDS if hit[1] else EMPTY_SECONDS):
+            return hit[1]
+        # Out of date: answer with the last value (or none yet) at once and look for a new one behind the
+        # scenes; the page asks again every minute. Browsers hold pictures back while a slow request is open.
+        if slug not in _refreshing:
+            _refreshing.add(slug)
+            threading.Thread(target=refresh_valuation, args=(slug,), daemon=True).start()
+        last = _saved().get(slug)
+        return last["value"] if last and now - last["at"] < KEEP_SECONDS else None
+
+
+def refresh_valuation(slug: str) -> None:
+    now = time.time()
     try:
         with _fetch_slots:
             value = fetch_valuation(slug)
@@ -94,7 +110,7 @@ def get_valuation(slug: str) -> dict | None:
         elif slug in saved and now - saved[slug]["at"] < KEEP_SECONDS:
             value = saved[slug]["value"]
         _cache[slug] = (now, value)
-    return value
+        _refreshing.discard(slug)
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -129,6 +145,8 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_header("Content-Encoding", "gzip")
             self.end_headers()
             return self.wfile.write(body)
+        if url.path == "/api/image":
+            return self.send_picture(urllib.parse.parse_qs(url.query).get("u", [""])[0])
         if url.path != "/api/valuation":
             return super().do_GET()
         slug = urllib.parse.parse_qs(url.query).get("slug", [""])[0]
@@ -140,6 +158,96 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def send_picture(self, address: str):
+        if not allowed_picture(address):
+            return self.send_error(400, "not a card picture")
+        try:
+            body = picture_file(address).read_bytes()
+        except OSError:
+            # Not copied yet: the browser gets the original, so a slow one never holds up the page.
+            self.send_response(302)
+            self.send_header("Location", address)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        self.send_response(200)
+        self.send_header("Content-Type", picture_type(body) or "application/octet-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "max-age=2592000, immutable")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+# ---------- Card pictures, copied once each ----------
+PICTURES = Path(__file__).resolve().parent / "data" / "images"
+PICTURE_HOSTS = {"polymarket-upload.s3.us-east-2.amazonaws.com", "kalshi-public-docs.s3.amazonaws.com"}
+PICTURE_MAX = 8 * 1024 * 1024
+PICTURE_BIG = 60 * 1024
+PICTURE_RETRY = 86400       # a picture that doesn't exist is asked for again a day later
+PICTURE_KEEP = 60 * 86400   # copies of pictures no card uses any more are deleted after this
+_missing: dict[str, float] = {}
+
+
+def allowed_picture(address: str) -> bool:
+    url = urllib.parse.urlparse(address)
+    return url.scheme == "https" and url.netloc in PICTURE_HOSTS
+
+
+def picture_file(address: str) -> Path:
+    return PICTURES / hashlib.sha256(address.encode()).hexdigest()[:40]
+
+
+def picture_type(body: bytes) -> str | None:
+    for start, kind in ((b"\xff\xd8", "image/jpeg"), (b"\x89PNG", "image/png"), (b"GIF8", "image/gif")):
+        if body.startswith(start):
+            return kind
+    if body[:4] == b"RIFF" and body[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/avif" if body[4:12] == b"ftypavif" else None
+
+
+def copy_picture(address: str) -> None:
+    try:
+        # Addresses can hold spaces or accents, which a request has to spell out.
+        req = urllib.request.Request(urllib.parse.quote(address, safe=":/?&=%+"), headers={"User-Agent": "ai-odds-board/1.0"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            body = r.read(PICTURE_MAX + 1)
+        if len(body) > PICTURE_MAX or not picture_type(body):
+            raise ValueError("not a usable picture")
+        PICTURES.mkdir(parents=True, exist_ok=True)
+        file = picture_file(address)
+        tmp = file.with_suffix(".tmp")
+        tmp.write_bytes(body)
+        if len(body) > PICTURE_BIG:  # shown at 32 pixels, yet some are megabytes; macOS's own tool shrinks them
+            subprocess.run(["/usr/bin/sips", "-Z", "128", str(tmp)], capture_output=True, timeout=30)
+            if not picture_type(tmp.read_bytes()):
+                tmp.write_bytes(body)
+        tmp.replace(file)
+    except urllib.error.HTTPError as e:
+        _missing[address] = time.time() if e.code in (403, 404) else time.time() - PICTURE_RETRY + 600
+    except (OSError, ValueError, subprocess.SubprocessError):
+        _missing[address] = time.time() - PICTURE_RETRY + 600  # dropped connection or odd file: ten minutes
+
+
+def pictures_loop() -> None:
+    while True:
+        with _lock:
+            events = list(_poly["events"].values()) + list(_kalshi["events"])
+        wanted = {a for a in (e.get("icon") or e.get("image") for e in events) if a and allowed_picture(a)}
+        now = time.time()
+        todo = [a for a in wanted if not picture_file(a).exists() and now - _missing.get(a, 0) > PICTURE_RETRY]
+        with ThreadPoolExecutor(3) as pool:
+            list(pool.map(copy_picture, todo))
+        if todo:
+            print(f"Pictures: copied {sum(picture_file(a).exists() for a in todo)} of {len(todo)}", flush=True)
+        if wanted:
+            used = {picture_file(a).name for a in wanted}
+            for file in PICTURES.glob("*"):
+                if file.name not in used and now - file.stat().st_mtime > PICTURE_KEEP:
+                    file.unlink(missing_ok=True)
+        time.sleep(60)
 
 
 KALSHI_API = "https://api.elections.kalshi.com/trade-api/v2"
@@ -447,6 +555,7 @@ if __name__ == "__main__":
     load_poly_cache()
     threading.Thread(target=kalshi_loop, daemon=True).start()
     threading.Thread(target=polymarket_loop, daemon=True).start()
+    threading.Thread(target=pictures_loop, daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", PORT), partial(Handler, directory=str(ROOT)))
     print(f"AI Odds Board on http://localhost:{PORT}")
     server.serve_forever()
