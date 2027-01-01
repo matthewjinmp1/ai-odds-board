@@ -630,12 +630,15 @@ function invNorm(p) {
 // Numbers: fit a normal curve through all the points (log scale for money) and read q off it.
 // Far-off guesses are still shown (their confidence is low); only absurd ones (a few % over decades) are dropped.
 const MAX_EXTRAP = 50 * 365 * DAY;
+// With the last listed date this close, its price says nothing about afterwards: 3% with an hour to go is
+// not "3% an hour". So no date is guessed past it, and the card shows the odds instead.
+const MIN_AHEAD = 7 * DAY;
 function quantile(pts, q, { t0, log } = {}) {
   const c = crossing(pts, q, t0 != null);
   if (!c.bound) return c;
   if (t0 != null) {
     const last = pts.at(-1);
-    if (c.bound !== "hi" || last.y <= 0 || last.y >= 1 || last.x <= t0) return c;
+    if (c.bound !== "hi" || last.y <= 0 || last.y >= 1 || last.x <= t0 || last.x - Date.now() < MIN_AHEAD) return c;
     const rate = -Math.log(1 - last.y) / (last.x - t0);
     const x = t0 - Math.log(1 - q) / rate;
     return x - t0 > MAX_EXTRAP ? c
